@@ -6,6 +6,7 @@ const std = @import("std");
 const testing = std.testing;
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
+const kit = nanoui.kit;
 const main_mod = @import("main.zig");
 const phone = @import("phone.zig");
 const catalog = @import("catalog.zig");
@@ -85,6 +86,70 @@ test "command palette opens on shortcut, filters, navigates, and closes on escap
     try testing.expect(!g.palette.open);
 }
 
+fn paletteSelected(t: *ui.Tester) !?[]const u8 {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    for (tree.items) |item| if (item.selected) for (phone.pages) |page| {
+        if (std.mem.eql(u8, page[0], item.label)) return page[0];
+    };
+    return null;
+}
+
+test "command palette: keyboard only, wrapping highlight, input-method keys stay with the field, focus returns" {
+    var g: Gallery = .{ .page = 1 };
+    defer g.deinit();
+    initGallery(&g);
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 640 });
+    defer t.deinit();
+    t.settle(1);
+    try t.clickText("Something to do");
+    t.frame();
+    const field = t.ctx.focus;
+    try testing.expect(field != 0);
+
+    try testing.expect(t.shortcut(.{ .key = 'k', .cmd = true }));
+    t.settle(1);
+    try testing.expectEqual(@as(?kit.picker.Id, 0), g.palette.active);
+    try testing.expectEqualStrings("Controls", (try paletteSelected(&t)).?);
+    // Up from the first entry wraps to the last; Down comes back.
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.up }));
+    try testing.expectEqual(@as(?kit.picker.Id, phone.pages.len + 4), g.palette.active);
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.down }));
+    try testing.expectEqual(@as(?kit.picker.Id, 0), g.palette.active);
+
+    // While the input method composes, Escape is its own, not the palette's.
+    t.textOps(&.{.{ .set_marked = .{ .text = "stu", .sel_start = 3, .sel_len = 0 } }});
+    try testing.expect(g.palette.composition.active);
+    try testing.expect(!t.shortcut(.{ .key = ui.Shortcut.escape }));
+    try testing.expect(g.palette.open);
+    t.textOps(&.{.{ .insert = "stu" }});
+    t.frame();
+    try testing.expectEqualStrings("stu", g.palette.query.text());
+    try testing.expectEqual(@as(?kit.picker.Id, 7), g.palette.active);
+    try testing.expectEqualStrings("Studio", (try paletteSelected(&t)).?);
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.down }));
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.up }));
+    try testing.expectEqual(@as(?kit.picker.Id, 7), g.palette.active);
+
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.escape }));
+    t.settle(1);
+    try testing.expect(!g.palette.open);
+    try testing.expectEqual(@as(usize, 1), g.page);
+    try testing.expectEqual(field, t.ctx.focus);
+
+    try testing.expect(t.shortcut(.{ .key = 'k', .cmd = true }));
+    t.settle(1);
+    t.typeText("studio");
+    t.frame();
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter }));
+    t.settle(1);
+    try testing.expect(!g.palette.open);
+    try testing.expectEqual(@as(usize, 7), g.page);
+}
+
 test "studio folded tool timeline expands and composer appends note" {
     var g: Gallery = .{ .page = 7 };
     defer g.deinit();
@@ -132,6 +197,67 @@ test "controls password field has caption label and redacts value in accessibili
         try testing.expect(std.mem.indexOf(u8, el.value, "s3cr3t") == null);
     }
     try testing.expect(found_password);
+}
+
+test "controls notes label counts UTF-8 bytes and lines" {
+    var g: Gallery = .{};
+    defer g.deinit();
+    g.notes.set("e\u{301}\u{1f469}\u{200d}\u{1f4bb}\n\u{65e5}");
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 1200 });
+    defer t.deinit();
+    try testing.expect(t.hasText("18 UTF-8 bytes, 2 lines."));
+}
+
+test "controls scroll probe reports received and consumed deltas" {
+    var g: Gallery = .{};
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 1200 });
+    defer t.deinit();
+    t.settle(1);
+
+    const prompt = t.findText("Mouse wheel or two-finger trackpad.").?;
+    const x = prompt.x + prompt.w / 2;
+    const y = prompt.y + prompt.h / 2;
+    t.moveTo(x, y);
+    t.ctx.input.precise = true;
+    t.ctx.input.scroll_phase = .began;
+    t.scroll(x, y, -32);
+    try testing.expectEqual(@as(f32, -32), g.scroll_received_y);
+    try testing.expectEqual(@as(f32, 32), g.scroll_consumed_y);
+    try testing.expect(g.scroll_precise);
+    try testing.expectEqualStrings("began", g.scroll_phase);
+    try testing.expect(t.hasText("Input x 0.0 y -32.0"));
+    try testing.expect(t.hasText("Mode precise | phase began"));
+
+    t.scroll(x, y, -300);
+    try testing.expectEqual(@as(f32, -300), g.scroll_received_y);
+    try testing.expectEqual(@as(f32, 148), g.scroll_consumed_y);
+    try testing.expectEqual(@as(f32, 180), g.scroll_probe_y);
+    t.scroll(x, y, -40);
+    try testing.expectEqual(@as(f32, -40), g.scroll_received_y);
+    try testing.expectEqual(@as(f32, 0), g.scroll_consumed_y);
+
+    t.hscroll(x, y, -18);
+    try testing.expectEqual(@as(f32, -18), g.scroll_received_x);
+    try testing.expectEqual(@as(f32, 18), g.scroll_consumed_x);
+    try testing.expectEqual(@as(f32, 18), g.scroll_probe_x);
+
+    t.ctx.input.precise = false;
+    t.ctx.input.scroll_phase = .none;
+    t.scroll(x, y, 15);
+    try testing.expectEqual(@as(f32, 15), g.scroll_received_y);
+    try testing.expectEqual(@as(f32, -15), g.scroll_consumed_y);
+    try testing.expectEqual(@as(f32, 165), g.scroll_probe_y);
+    try testing.expect(!g.scroll_precise);
+    try testing.expectEqualStrings("none", g.scroll_phase);
+
+    g.page = 0;
+    g.open = true;
+    t.resize(390, 844);
+    t.settle(2);
+    try testing.expect(t.hasText("Scroll input"));
 }
 
 test "the sidebar files components in groups that open, and a jump opens the group it lands in" {
