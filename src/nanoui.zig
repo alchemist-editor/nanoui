@@ -11,10 +11,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-// Zig 0.17.0's std can't build for iOS as it ships (`tools/ios/zig-lib.sh`).
+// Zig 0.17.0 and 0.17.1's std can't build for iOS as they ship (`tools/ios/zig-lib.sh`).
 comptime {
     if (builtin.os.tag == .ios and std.process.can_replace) @compileError(
-        \\Zig 0.17.0's std can't build programs for iOS (std.process.can_replace).
+        \\Zig 0.17.0 and 0.17.1's std can't build programs for iOS (std.process.can_replace).
         \\Build with the fixed copy tools/ios/zig-lib.sh makes:
         \\  zig build $(sh tools/ios/zig-lib.sh) -Dtarget=aarch64-ios-simulator
     );
@@ -166,7 +166,7 @@ pub const version = @import("build_options").version;
 /// skip recompiling `std.Io.Threaded` and DWARF unwinding in the app's unit.
 pub const Init = if (@import("rt.zig").desktop) std.process.Init.Minimal else std.process.Init;
 pub const std_options: std.Options = .{
-    .enable_segfault_handler = !@import("rt.zig").enabled,
+    .enable_segfault_handler = !@import("rt.zig").enabled and std.debug.default_enable_segfault_handler,
     .allow_stack_tracing = !@import("rt.zig").enabled,
     .unexpected_error_tracing = !@import("rt.zig").enabled,
 };
@@ -219,7 +219,7 @@ test {
         return;
     }
     if (builtin.os.tag == .ios) {
-        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/keys.zig"), @import("ios/touch.zig") }) |m| std.testing.refAllDecls(m);
+        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig") }) |m| std.testing.refAllDecls(m);
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("ios/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
@@ -253,6 +253,7 @@ test {
             _ = @import("windows/cursor.zig");
             _ = @import("page_webview2_dock.zig");
             _ = @import("windows/tests_webview2_lifetime.zig");
+            _ = @import("windows/tests_webview2_security.zig");
             _ = @import("windows/app.zig");
             // The notification area's icon: the shell calls and the popup.
             std.testing.refAllDecls(@import("windows/tray.zig").Tray);
@@ -266,6 +267,10 @@ test {
             _ = @import("windows/tests_ime.zig");
             // The open dialog, made and asked what it is, never shown.
             _ = @import("windows/tests_dialog.zig");
+            // Message boxes: the task dialog asked for, and one driven on a
+            // desktop of its own.
+            _ = @import("windows/task_dialog.zig");
+            _ = @import("windows/tests_task_dialog.zig");
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");

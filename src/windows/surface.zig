@@ -136,6 +136,9 @@ pub const Surface = struct {
     /// under it as last read, the monitor it was on, and who is told when
     /// that changes (`surface_display.zig`).
     colour: gpu.SurfaceColour = .sdr_srgb,
+    /// Reconcile the swap chain with `colour` on the next GPU paint (cleared
+    /// once tried, so an SDR monitor does not retry `setExtended` every frame).
+    colour_dirty: bool = false,
     display_info: gpu.DisplayInfo = .{},
     monitor: ?*anyopaque = null,
     on_display_change: ?DisplayChange = null,
@@ -148,6 +151,9 @@ pub const Surface = struct {
         const self = try gpa.create(Surface);
         self.* = .{ .gpa = gpa, .window = window, .text = .init(gpa), .ctx = undefined, .view = view, .theme_override = theme_override, .start_time = clock.now() };
         if (window.app.gui and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
+        // Text defaults to 2x, but the DPI update skips setScale at 96 DPI
+        // because the surface is already at 1x.
+        self.text.setScale(self.scale);
         self.ctx = .init(gpa, &self.text);
         self.ctx.input.window_active = window.isFocused();
         // WM_KEYUP and WM_SYSKEYUP reach the view (surface_win_keys.zig).
