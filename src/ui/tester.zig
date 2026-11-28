@@ -44,12 +44,105 @@ pub const Options = struct {
     dark: bool = false,
     /// Colors of its own, as a window's `theme` option gives.
     theme: ?Theme = null,
+    /// Draw and shape with these, kept from one Tester to the next, rather
+    /// than a renderer and text system of its own. Null: the process's own
+    /// when nanoui is built with `-Dtester-shares-caches` (tests only), else
+    /// its own.
+    shared: ?*Shared = null,
 };
 
-pub const Tester = struct {
+/// What a Tester draws and shapes with, lent to one Tester after another:
+/// the GPU device and its pipelines, the fonts found and loaded, the glyph
+/// atlas and the shaping and layout caches stay warm, so a test's first
+/// frame costs what a window's later frames do. Every Tester still has its
+/// own context, view and clock; what one leaves behind that the next could
+/// see (pictures, zoom, line rules) is reset when it is lent again.
+pub const Shared = struct {
     gpa: std.mem.Allocator,
     renderer: metal.Renderer,
     text: text.TextSystem,
+    /// The text system's families, kept here: a theme's strings may be gone
+    /// once the Tester that named them is.
+    family: [256]u8 = undefined,
+    mono_family: [256]u8 = undefined,
+    /// A Tester has it now.
+    lent: bool = false,
+
+    /// Initializes in place (the text system may point into the renderer).
+    /// `gpa` outlives every Tester lent it: not `std.testing.allocator`,
+    /// which checks for leaks after each test.
+    pub fn init(s: *Shared, gpa: std.mem.Allocator) !void {
+        var renderer: metal.Renderer = if (portable) {} else try metal.Renderer.init();
+        errdefer if (!portable) renderer.deinit();
+        s.* = .{
+            .gpa = gpa,
+            .renderer = renderer,
+            .text = if (portable) .init(gpa) else .init(gpa, renderer.device),
+        };
+    }
+
+    pub fn deinit(s: *Shared) void {
+        s.text.deinit();
+        if (!portable) s.renderer.deinit();
+    }
+
+    /// The process's own, made on first use and never freed (tests only).
+    pub fn process() !*Shared {
+        const S = struct {
+            var shared: ?*Shared = null;
+        };
+        if (S.shared) |sh| return sh;
+        const gpa = std.heap.smp_allocator;
+        const sh = try gpa.create(Shared);
+        errdefer gpa.destroy(sh);
+        try sh.init(gpa);
+        S.shared = sh;
+        return sh;
+    }
+
+    fn lend(s: *Shared) !void {
+        if (s.lent) return error.SharedInUse;
+        s.lent = true;
+        s.text.restoreDefaults();
+        if (!portable) s.renderer.images_generation = std.math.maxInt(u64);
+    }
+
+    fn giveBack(s: *Shared) void {
+        s.lent = false;
+        // Pictures are known by keys their views chose: the next view's
+        // could mean another picture.
+        s.text.images.deinit();
+        s.text.images = .{ .gpa = s.gpa };
+        keep(&s.text.family, &s.family);
+        keep(&s.text.mono_family, &s.mono_family);
+    }
+
+    /// Points `name` at a copy in `buf`, the same text, so caches made for
+    /// it still hold; forgets it (and them) if it doesn't fit.
+    fn keep(name: *?[]const u8, buf: []u8) void {
+        const n = name.* orelse return;
+        if (n.ptr == buf.ptr) return;
+        if (n.len > buf.len) {
+            name.* = null;
+            return;
+        }
+        @memcpy(buf[0..n.len], n);
+        name.* = buf[0..n.len];
+    }
+};
+
+/// Whether a Tester given no `shared` borrows the process's own.
+const share_by_default = @import("builtin").is_test and @hasDecl(@import("build_options"), "tester_shares_caches") and @import("build_options").tester_shares_caches;
+
+pub const Tester = struct {
+    gpa: std.mem.Allocator,
+    renderer: *metal.Renderer,
+    text: *text.TextSystem,
+    /// Whose renderer and text system these are: lent, or (`owned`) made
+    /// for it alone. On the heap either way, so a copy of the Tester still
+    /// points at them.
+    shared: *Shared,
+    owned: bool,
     ctx: Context,
     view: View,
     size: types.Size,
@@ -94,12 +187,24 @@ pub const Tester = struct {
     }
 
     pub fn initImpl(t: *Tester, gpa: std.mem.Allocator, view: View, opts: Options) !void {
-        var renderer: metal.Renderer = if (portable) {} else try metal.Renderer.init();
-        errdefer if (!portable) renderer.deinit();
+        const lent: ?*Shared = opts.shared orelse if (share_by_default) try Shared.process() else null;
+        const shared = if (lent) |sh| sh else own: {
+            const sh = try gpa.create(Shared);
+            errdefer gpa.destroy(sh);
+            try sh.init(gpa);
+            break :own sh;
+        };
+        errdefer if (lent == null) {
+            shared.deinit();
+            gpa.destroy(shared);
+        };
+        if (lent) |sh| try sh.lend();
         t.* = .{
             .gpa = gpa,
-            .renderer = renderer,
-            .text = if (portable) .init(gpa) else .init(gpa, renderer.device),
+            .renderer = &shared.renderer,
+            .text = &shared.text,
+            .shared = shared,
+            .owned = lent == null,
             .ctx = undefined,
             .view = view,
             .size = .{ .w = opts.width, .h = opts.height },
@@ -107,7 +212,7 @@ pub const Tester = struct {
             .theme = opts.theme orelse if (opts.dark) Theme.dark_theme else Theme.light,
         };
         t.text.setScale(opts.scale);
-        t.ctx = .init(gpa, &t.text);
+        t.ctx = .init(gpa, t.text);
         t.ctx.clipboard = .{ .ctx = t, .write = clipWrite };
         t.ctx.waker = .{ .ctx = t, .wake = wakeFrom };
         t.frame();
@@ -146,8 +251,10 @@ pub const Tester = struct {
         t.clipboard.deinit(t.gpa);
         t.instances.deinit(t.gpa);
         t.ctx.deinit();
-        t.text.deinit();
-        if (!portable) t.renderer.deinit();
+        if (t.owned) {
+            t.shared.deinit();
+            t.gpa.destroy(t.shared);
+        } else t.shared.giveBack();
     }
 
     pub fn frame(t: *Tester) void {
@@ -163,7 +270,7 @@ pub const Tester = struct {
     pub fn frameImpl(t: *Tester) void {
         t.ctx.display_info = t.display_info;
         t.ctx.surface_colour = t.surface_colour;
-        _ = frame_mod.run(&t.ctx, t.view, &t.text, &t.instances, t.size, t.scale, t.theme, t.dt, t.time);
+        _ = frame_mod.run(&t.ctx, t.view, t.text, &t.instances, t.size, t.scale, t.theme, t.dt, t.time);
         // The simulated clock is the real one here: a view reads its rate off it.
         t.ctx.frame_time = t.dt;
         t.time += t.dt;

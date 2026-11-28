@@ -386,11 +386,25 @@ pub const Db = struct {
 
     /// The face of `family` nearest `weight` and `italic`, null when the
     /// family has none; of two as near, one that isn't variable.
+    ///
+    /// A family the app brought (`ui.registerFont`) is answered from its own
+    /// faces, without reading the system's font folders: an app that ships
+    /// its fonts draws with them, and never pays for a scan it doesn't need.
     pub fn family(db: *Db, name: []const u8, weight: u16, italic: bool) ?u32 {
+        db.addBundled();
+        // The app's faces come first, before any found on disk.
+        const brought_end = if (db.scanned) db.disk_start else db.faces.items.len;
+        if (db.nearest(name, weight, italic, 0, brought_end)) |f| return f;
         db.scan();
+        return db.nearest(name, weight, italic, 0, db.faces.items.len);
+    }
+
+    /// The face of `family` nearest `weight` and `italic` among faces
+    /// `from..to`; of two as near, one that isn't variable.
+    fn nearest(db: *const Db, name: []const u8, weight: u16, italic: bool, from: usize, to: usize) ?u32 {
         var best: ?u32 = null;
         var best_score: u32 = std.math.maxInt(u32);
-        for (db.faces.items, 0..) |f, i| {
+        for (db.faces.items[from..to], from..) |f, i| {
             if (f.private or !std.ascii.eqlIgnoreCase(f.style.name(), name)) continue;
             const dw: u32 = @abs(@as(i32, f.style.weight) - @as(i32, weight));
             const score = 2 * (dw + @as(u32, if (f.style.italic != italic) 1000 else 0)) + @intFromBool(f.style.variable);

@@ -217,6 +217,19 @@ pub const TextSystem = struct {
         self.dropCaches();
     }
 
+    /// The settings a view may change put back as `init` left them (zoom,
+    /// line rules), what was found and shaped kept unless they changed: a
+    /// text system lent to another Tester (`Tester.Shared`).
+    pub fn restoreDefaults(self: *TextSystem) void {
+        const d: TextSystem = .{ .gpa = undefined, .atlas = undefined, .images = undefined, .db = undefined };
+        self.setZoom(d.zoom);
+        if (self.wrap_rule == d.wrap_rule and self.baseline_rule == d.baseline_rule and self.glyph_snap == d.glyph_snap) return;
+        self.wrap_rule = d.wrap_rule;
+        self.baseline_rule = d.baseline_rule;
+        self.glyph_snap = d.glyph_snap;
+        self.dropCaches();
+    }
+
     pub fn lineHeight(self: *TextSystem, style: types.TextStyle) f32 {
         if (style.line_height > 0) return style.line_height * self.zoom;
         const lh = self.font(style).lineHeight();
