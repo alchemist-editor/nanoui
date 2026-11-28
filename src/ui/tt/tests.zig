@@ -99,8 +99,12 @@ test "a family the app brought is answered without scanning the system's fonts" 
     try std.testing.expect(db.family("No Such Family", 400, false) == null);
     try std.testing.expect(db.scanned);
     try std.testing.expectEqual(@as(usize, 1), db.scan_directories);
-    // The brought family is still its own once the disk was read.
+    // The brought family is still its own once the disk was read, and a
+    // face of it brought after the scan is matched too.
     try std.testing.expectEqual(@as(?u32, 0), db.family(family, 400, false));
+    db.addMemory(data);
+    db.faces.items[db.faces.items.len - 1].style.weight = 700;
+    try std.testing.expectEqual(@as(?u32, @intCast(db.faces.items.len - 1)), db.family(family, 700, false));
 }
 
 fn fontPath() ?[]const u8 {
