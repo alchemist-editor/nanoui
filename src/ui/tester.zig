@@ -46,8 +46,8 @@ pub const Options = struct {
     theme: ?Theme = null,
     /// Draw and shape with these, kept from one Tester to the next, rather
     /// than a renderer and text system of its own. Null: the process's own
-    /// when nanoui is built with `-Dtester-shares-caches` (tests only), else
-    /// its own.
+    /// when nanoui is built with `-Dtester-shares-caches` (tests only) and no
+    /// other Tester has it, else its own.
     shared: ?*Shared = null,
 };
 
@@ -86,12 +86,13 @@ pub const Shared = struct {
         if (!portable) s.renderer.deinit();
     }
 
-    /// The process's own, made on first use and never freed (tests only).
-    pub fn process() !*Shared {
+    /// The process's own, made on first use and never freed (tests only);
+    /// null while another Tester has it (a test with two windows open).
+    pub fn process() !?*Shared {
         const S = struct {
             var shared: ?*Shared = null;
         };
-        if (S.shared) |sh| return sh;
+        if (S.shared) |sh| return if (sh.lent) null else sh;
         const gpa = std.heap.smp_allocator;
         const sh = try gpa.create(Shared);
         errdefer gpa.destroy(sh);
@@ -188,6 +189,7 @@ pub const Tester = struct {
 
     pub fn initImpl(t: *Tester, gpa: std.mem.Allocator, view: View, opts: Options) !void {
         const lent: ?*Shared = opts.shared orelse if (share_by_default) try Shared.process() else null;
+        // A second Tester open at once makes its own.
         const shared = if (lent) |sh| sh else own: {
             const sh = try gpa.create(Shared);
             errdefer gpa.destroy(sh);

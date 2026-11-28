@@ -75,3 +75,17 @@ test "a shared renderer and text system go to one Tester at a time" {
     var b: ui.Tester = undefined;
     try testing.expectError(error.SharedInUse, b.init(gpa, .init(&page, Page.view), .{ .shared = &shared }));
 }
+
+test "the process's shared renderer and text system wait while a Tester has them" {
+    const gpa = testing.allocator;
+    const shared = (try ui.TesterShared.process()).?;
+    var page: Page = .{};
+    {
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&page, Page.view), .{ .shared = shared });
+        defer t.deinit();
+        // A second window open at once makes its own.
+        try testing.expect(try ui.TesterShared.process() == null);
+    }
+    try testing.expect(try ui.TesterShared.process() == shared);
+}
