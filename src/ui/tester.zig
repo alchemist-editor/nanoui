@@ -105,11 +105,33 @@ pub const Shared = struct {
         if (s.lent) return error.SharedInUse;
         s.lent = true;
         s.text.restoreDefaults();
-        if (!portable) s.renderer.images_generation = std.math.maxInt(u64);
+        if (!portable) restoreRenderer(&s.renderer);
+    }
+
+    /// What a test may have set on the renderer, as `Renderer.init` left it.
+    fn restoreRenderer(r: *metal.Renderer) void {
+        r.images_generation = std.math.maxInt(u64);
+        r.setColour(.sdr_srgb) catch {};
+        r.setInTransaction(false);
+        r.setLiveResize(false);
+        r.textures = &.{};
+        r.gradients = &.{};
+        r.before_encode = null;
+        r.backdrop = null;
+        r.sdr_white_scale = 1;
+        r.plane_mode = false;
+        r.framebuffer_only = true;
+        r.time = 0;
+        r.present_at = 0;
     }
 
     fn giveBack(s: *Shared) void {
         s.lent = false;
+        // The context these pointed into is gone.
+        if (!portable) {
+            s.renderer.textures = &.{};
+            s.renderer.gradients = &.{};
+        }
         // Pictures are known by keys their views chose: the next view's
         // could mean another picture.
         s.text.images.deinit();
