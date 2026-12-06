@@ -187,6 +187,11 @@ pub const App = struct {
         _ = objc.msg(objc.BOOL, nsapp, "setActivationPolicy:", .{activationPolicy(flags.hidden, options.activation)});
         objc.msg(void, nsapp, "setDelegate:", .{delegate});
         try self.setMenu(&default_menu);
+        // New code from an object file, as it is rebuilt (hot.zig).
+        if (flags.hot orelse init.environ_map.get("NANOUI_HOT")) |object| {
+            const hot = @import("hot.zig");
+            if (hot.supported) hot.startImpl(self, object) catch |e| std.debug.print("nanoui: hot reloading is off: {s}\n", .{@errorName(e)});
+        }
         return self;
     }
 

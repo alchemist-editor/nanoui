@@ -1,0 +1,311 @@
+//! Hot reloading: an edit to the app's code shows in the running app, which
+//! keeps its windows and its state. macOS on Apple silicon.
+//!
+//! The app's code is compiled again as an object file (`b.addObject` of the
+//! program's own root module, installed where `--nanoui-hot=PATH` or
+//! `NANOUI_HOT` says). Each time that file changes it is linked into the
+//! running program (`hot/link.zig`): its functions are new, its variables
+//! are the program's own, by name. Every window's view is then pointed at
+//! its newest version and drawn again, and as a view is built from the top
+//! on every frame, everything it calls is the new code.
+//!
+//! What it cannot do: change a type that values already alive have (a field
+//! added to the state: restart), or add a thread-local variable. A function
+//! pointer the app stored before the reload still runs the code it was
+//! taken from, which stays loaded; `remap` gives its newest version.
+const std = @import("std");
+const builtin = @import("builtin");
+const ui = @import("ui/ui.zig");
+const rt = @import("rt.zig");
+
+/// Whether this build can reload (elsewhere the flag is accepted and ignored).
+pub const supported = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
+
+const core = if (supported) @import("hot/reloader.zig") else struct {};
+const objc = if (supported) @import("objc.zig") else struct {};
+const App = if (supported) @import("app.zig").App else opaque {};
+
+/// The linker itself, for tests.
+pub const Reloader = if (supported) core.Reloader else void;
+
+const State = struct {
+    gpa: std.mem.Allocator,
+    reloader: core.Reloader,
+    app: ?*App,
+    path: [:0]u8,
+    /// Views outside a window (a `ui.Tester`'s), re-pointed too.
+    views: std.ArrayList(*ui.View) = .empty,
+    /// The object file and its directory, watched.
+    file: ?Source = null,
+    dir: ?Source = null,
+    /// Counts changes: a load waits until the file has been quiet a moment.
+    seq: usize = 0,
+};
+
+var state: ?*State = null;
+
+/// Watches the object at `path` and reloads from it whenever it changes.
+/// `App.create` calls this for `--nanoui-hot=PATH` and `NANOUI_HOT`.
+pub fn start(app: anytype, path: []const u8) void {
+    if (!supported) return;
+    if (rt.enabled) {
+        const Ext = struct {
+            extern fn nanoui_rt_hot_start(app: *anyopaque, path: [*]const u8, len: usize) callconv(.c) void;
+        };
+        return Ext.nanoui_rt_hot_start(@ptrCast(app), path.ptr, path.len);
+    }
+    startImpl(app, path) catch |e| std.debug.print("nanoui: hot reloading is off: {s}\n", .{@errorName(e)});
+}
+
+pub fn startImpl(app: ?*App, path: []const u8) !void {
+    if (!supported) return;
+    if (state != null) return error.AlreadyStarted;
+    const gpa = std.heap.c_allocator;
+    const s = try gpa.create(State);
+    errdefer gpa.destroy(s);
+    s.* = .{ .gpa = gpa, .reloader = try .init(gpa), .app = app, .path = try gpa.dupeSentinel(u8, path, 0) };
+    state = s;
+    watch(s);
+    // An object newer than the program is an edit made since it was built.
+    if (newerThanProgram(s.path)) attempt(s) else s.reloader.prime(s.path);
+    std.debug.print("nanoui: hot reloading from {s}\n", .{s.path});
+}
+
+/// How many times new code has been loaded since the app started.
+pub fn generation() usize {
+    if (!supported) return 0;
+    if (rt.enabled) {
+        const Ext = struct {
+            extern fn nanoui_rt_hot_generation() callconv(.c) usize;
+        };
+        return Ext.nanoui_rt_hot_generation();
+    }
+    return generationImpl();
+}
+
+pub fn generationImpl() usize {
+    if (!supported) return 0;
+    return if (state) |s| s.reloader.generation() else 0;
+}
+
+/// Whether an object is being watched.
+pub fn activeImpl() bool {
+    return supported and state != null;
+}
+
+/// The newest version of `f`, a pointer to a function: `f` itself when
+/// nothing newer is loaded. For pointers kept across a reload (a callback
+/// in the app's state); what a view calls directly needs none of this.
+pub fn remap(f: anytype) @TypeOf(f) {
+    if (!supported) return f;
+    const addr = remapAddress(@intFromPtr(f));
+    return if (addr == 0) f else @ptrFromInt(addr);
+}
+
+fn remapAddress(addr: usize) usize {
+    if (rt.enabled) {
+        const Ext = struct {
+            extern fn nanoui_rt_hot_remap(addr: usize) callconv(.c) usize;
+        };
+        return Ext.nanoui_rt_hot_remap(addr);
+    }
+    return remapImpl(addr);
+}
+
+pub fn remapImpl(addr: usize) usize {
+    if (!supported) return 0;
+    const s = state orelse return 0;
+    return s.reloader.remap(addr) orelse 0;
+}
+
+/// `view` on the newest code: a window made after a reload, by code from
+/// before it, starts there.
+pub fn newest(view: ui.View) ui.View {
+    var v = view;
+    if (supported) if (state) |s| if (s.reloader.generation() > 0) {
+        _ = point(s, &v);
+    };
+    return v;
+}
+
+/// Has a view that no window holds (a `ui.Tester`'s) follow reloads.
+pub fn track(view: *ui.View) void {
+    if (!supported) return;
+    const s = state orelse return;
+    s.views.append(s.gpa, view) catch {};
+    // Loaded before the view was made: it is still the program's first.
+    if (s.reloader.generation() > 0) _ = point(s, view);
+}
+
+pub fn untrack(view: *ui.View) void {
+    if (!supported) return;
+    const s = state orelse return;
+    for (s.views.items, 0..) |v, i| if (v == view) {
+        _ = s.views.swapRemove(i);
+        return;
+    };
+}
+
+/// Looks at the object now rather than when it next changes: true when new
+/// code was loaded. For tests and for a build that tells the app itself.
+pub fn reloadNow() bool {
+    if (!supported or rt.enabled) return false;
+    const s = state orelse return false;
+    const before = s.reloader.generation();
+    attempt(s);
+    return s.reloader.generation() != before;
+}
+
+const Pointed = enum {
+    /// On the newest code now.
+    new,
+    /// Where it was: already the newest, or not the object's code (nanoui's
+    /// own views in a linked runtime, a function without a name).
+    kept,
+    /// On code an earlier reload brought, whose name the newest has not.
+    orphan,
+};
+
+/// Points a view at the newest version of what it builds.
+fn point(s: *State, view: *ui.View) Pointed {
+    if (view.after_frame) |f| {
+        if (s.reloader.remap(@intFromPtr(f))) |a| view.after_frame = @ptrFromInt(a);
+    }
+    // A view written out by hand has no target: `build` is the function itself.
+    const at = if (view.target) |target| @intFromPtr(target) else @intFromPtr(view.build);
+    const a = s.reloader.remap(at) orelse return if (s.reloader.orphaned(at)) .orphan else .kept;
+    if (view.target != null) view.target = @ptrFromInt(a);
+    // The function takes the state's own pointer type where `build` has
+    // `*anyopaque`: the same register.
+    view.build = @ptrFromInt(a);
+    return .new;
+}
+
+fn attempt(s: *State) void {
+    const clock = @import("ui/clock.zig");
+    const began = clock.now();
+    const outcome = s.reloader.load(s.path) catch |e| switch (e) {
+        // Half written: its last write brings us back.
+        error.NotReady => return,
+        error.HotLink => return std.debug.print("nanoui: hot reload failed: {s}\n", .{s.reloader.diag.message()}),
+        else => return std.debug.print("nanoui: hot reload failed: {s}\n", .{@errorName(e)}),
+    };
+    if (outcome == .unchanged) return;
+    var count: [3]usize = @splat(0);
+    if (s.app) |app| for (app.windows.items) |w| {
+        const surface = w.surface orelse continue;
+        count[@backingInt(point(s, &surface.view))] += 1;
+        surface.requestFrame();
+    };
+    for (s.views.items) |v| count[@backingInt(point(s, v))] += 1;
+    const views = count[@backingInt(Pointed.new)];
+    const stale = count[@backingInt(Pointed.orphan)];
+    const d = &s.reloader.diag;
+    std.debug.print("nanoui: hot reload {d} in {d:.0} ms: {d} views on new code", .{ s.reloader.generation(), (clock.now() - began) * 1000, views });
+    if (stale != 0) std.debug.print(", {d} left on old code (no function of that name now)", .{stale});
+    if (d.fresh != 0) std.debug.print(", {d} new variables", .{d.fresh});
+    if (d.inexact) std.debug.print(", relocations of earlier builds told apart by guess ({d} left out: restart the build that writes the object if this misbehaves)", .{d.stale});
+    if (d.resized != 0) std.debug.print(", {d} variables may have changed type ({s}): restart if so", .{ d.resized, d.first_resized });
+    std.debug.print("\n", .{});
+}
+
+// The object's file and its directory, by libdispatch: a compiler writes
+// the file in place, or writes another and renames it over this one.
+const Source = struct { source: *anyopaque, fd: c_int };
+
+extern "c" var _dispatch_source_type_vnode: opaque {};
+extern "c" fn dispatch_source_create(kind: *anyopaque, handle: usize, mask: usize, queue: *anyopaque) ?*anyopaque;
+extern "c" fn dispatch_set_context(obj: *anyopaque, ctx: ?*anyopaque) void;
+extern "c" fn dispatch_source_set_event_handler_f(src: *anyopaque, handler: *const fn (?*anyopaque) callconv(.c) void) void;
+extern "c" fn dispatch_source_set_cancel_handler_f(src: *anyopaque, handler: *const fn (?*anyopaque) callconv(.c) void) void;
+extern "c" fn dispatch_resume(obj: *anyopaque) void;
+extern "c" fn dispatch_source_cancel(src: *anyopaque) void;
+extern "c" fn dispatch_release(obj: *anyopaque) void;
+extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
+extern "c" fn close(fd: c_int) c_int;
+extern "c" fn stat(path: [*:0]const u8, buf: *[144]u8) c_int;
+extern "c" fn _NSGetExecutablePath(buf: [*]u8, len: *u32) c_int;
+
+/// `O_EVTONLY`: to be told of changes, without keeping the file from being replaced.
+const event_only = 0x8000;
+/// Deleted, written, extended, attributes, renamed.
+const vnode_events = 0x1 | 0x2 | 0x4 | 0x8 | 0x20;
+
+fn watch(s: *State) void {
+    const dir = std.fs.path.dirname(s.path) orelse ".";
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (dir.len < buf.len) {
+        @memcpy(buf[0..dir.len], dir);
+        buf[dir.len] = 0;
+        s.dir = source(s, @ptrCast(&buf), dirChanged);
+    }
+    s.file = source(s, s.path, fileChanged);
+}
+
+fn source(s: *State, path: [*:0]const u8, handler: *const fn (?*anyopaque) callconv(.c) void) ?Source {
+    const fd = open(path, event_only);
+    if (fd < 0) return null;
+    const src = dispatch_source_create(@ptrCast(&_dispatch_source_type_vnode), @intCast(fd), vnode_events, @ptrCast(objc.mainQueue())) orelse {
+        _ = close(fd);
+        return null;
+    };
+    dispatch_set_context(src, s);
+    dispatch_source_set_event_handler_f(src, handler);
+    dispatch_resume(src);
+    return .{ .source = src, .fd = fd };
+}
+
+fn drop(src: *?Source) void {
+    const it = src.* orelse return;
+    dispatch_source_cancel(it.source);
+    dispatch_release(it.source);
+    _ = close(it.fd);
+    src.* = null;
+}
+
+fn fileChanged(ctx: ?*anyopaque) callconv(.c) void {
+    schedule(@ptrCast(@alignCast(ctx.?)));
+}
+
+/// Something in the directory came, went or was renamed: the file may be
+/// another one now.
+fn dirChanged(ctx: ?*anyopaque) callconv(.c) void {
+    const s: *State = @ptrCast(@alignCast(ctx.?));
+    drop(&s.file);
+    s.file = source(s, s.path, fileChanged);
+    schedule(s);
+}
+
+/// A load once the file has been quiet for a moment: a compiler writes it
+/// in many pieces.
+fn schedule(s: *State) void {
+    s.seq += 1;
+    objc.dispatchAfter(150 * std.time.ns_per_ms, @ptrFromInt(s.seq), quiet);
+}
+
+fn quiet(ctx: ?*anyopaque) callconv(.c) void {
+    const s = state orelse return;
+    // Changed again since: that change's own wait is still to come.
+    if (@intFromPtr(ctx) != s.seq) return;
+    attempt(s);
+}
+
+/// Whether the file at `path` was written after the program's own.
+fn newerThanProgram(path: [*:0]const u8) bool {
+    var exe: [std.fs.max_path_bytes]u8 = undefined;
+    var len: u32 = exe.len;
+    if (_NSGetExecutablePath(&exe, &len) != 0) return false;
+    const a = modified(path) orelse return false;
+    const b = modified(@ptrCast(&exe)) orelse return true;
+    return a > b;
+}
+
+/// A file's time of last change, in nanoseconds.
+fn modified(path: [*:0]const u8) ?i128 {
+    var st: [144]u8 = undefined;
+    if (stat(path, &st) != 0) return null;
+    // `st_mtimespec`, in macOS's 64-bit `struct stat`.
+    const sec = std.mem.readInt(i64, st[48..56], .little);
+    const nsec = std.mem.readInt(i64, st[56..64], .little);
+    return @as(i128, sec) * std.time.ns_per_s + nsec;
+}

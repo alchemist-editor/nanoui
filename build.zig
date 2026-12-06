@@ -5,6 +5,8 @@ pub const ios = @import("tools/ios/bundle.zig");
 /// Android APKs, likewise: `@import("nanoui").android.apk(b, lib, .{ .name = "Notes", .id = "com.example.notes" })`.
 pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
+/// The object hot reloading loads: `@import("nanoui").hot.object(b, exe)`.
+pub const hot = @import("tools/hot/build.zig");
 
 const examples = [_][]const u8{ "hello", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "menu", "collection-picker" };
 const frameworks = [_][]const u8{ "AppKit", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
@@ -172,8 +174,11 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(exe);
         if (std.mem.eql(u8, name, "ruler"))
             b.step("ruler", "Build the native ruler example").dependOn(&b.addInstallArtifact(exe, .{}).step);
-        if (std.mem.eql(u8, name, "counter"))
+        if (std.mem.eql(u8, name, "counter")) {
             b.step("counter", "Build the native counter example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+            // `zig build hot --watch`, and `zig-out/bin/counter --nanoui-hot=zig-out/hot/counter.o`.
+            if (os == .macos) b.step("hot", "Build the object the counter example hot reloads from").dependOn(&hot.object(b, exe).step);
+        }
         const run = b.addRunArtifact(exe);
         run.addPassthruArgs();
         b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example", .{name})).dependOn(&run.step);
@@ -218,6 +223,11 @@ pub fn build(b: *std.Build) void {
     };
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    // Hot reloading's linker, on a program that reloads itself.
+    if (hot.fixture(b, target, optimize)) |fixture| {
+        test_step.dependOn(fixture);
+        b.step("test-hot", "Test hot reloading's linker alone").dependOn(fixture);
+    }
     // The accessibility demo, as VoiceOver reads it.
     if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("examples/access/main.zig"),

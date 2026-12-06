@@ -11,6 +11,10 @@
 //!   --nanoui-hidden          never show windows
 //!   --nanoui-play=STEPS      play steps in the first window as it runs, for recordings
 //!                            (macOS, iOS; see play.zig)
+//!   --nanoui-hot=OBJECT      reload the app's code from this object file whenever it changes
+//!                            (macOS on Apple silicon; `NANOUI_HOT` too; see hot.zig). With
+//!                            --nanoui-snapshot the PNG follows the code: written once the view
+//!                            has settled and again after every reload, until the wait is over
 //!   --nanoui-eval=JS         evaluate JS in each page once its DOM is ready (implies hidden);
 //!                            pages report with nanoui.log() and finish with nanoui.window.close()
 const std = @import("std");
@@ -25,6 +29,7 @@ pub const Flags = struct {
     hidden: bool = false,
     eval: ?[]const u8 = null,
     play: ?[]const u8 = null,
+    hot: ?[]const u8 = null,
     wait: f64 = 0,
 
     pub fn parse(init: std.process.Init) !Flags {
@@ -37,6 +42,7 @@ pub const Flags = struct {
             if (value(arg, "--nanoui-script=")) |v| f.script = try arena.dupe(u8, v);
             if (value(arg, "--nanoui-eval=")) |v| f.eval = try arena.dupe(u8, v);
             if (value(arg, "--nanoui-play=")) |v| f.play = try arena.dupe(u8, v);
+            if (value(arg, "--nanoui-hot=")) |v| f.hot = try arena.dupe(u8, v);
             if (value(arg, "--nanoui-wait=")) |v| f.wait = std.fmt.parseFloat(f64, v) catch 0;
             if (std.mem.eql(u8, arg, "--nanoui-dark")) f.dark = true;
             if (std.mem.eql(u8, arg, "--nanoui-hidden")) f.hidden = true;
@@ -74,7 +80,16 @@ pub fn snapshot(app: anytype, path: []const u8) !void {
         const dt = t.dt;
         // Its clock goes as the event loop's does: what animates arrives on time.
         var last = start;
+        // Hot reloading: the picture is written now and after each reload, so
+        // an edit shows in the PNG while the app runs on.
+        const hot = @import("hot.zig");
+        var generation = hot.generationImpl();
+        if (hot.activeImpl()) try rewrite(&t, path, generation);
         while (true) {
+            if (hot.generationImpl() != generation) {
+                generation = hot.generationImpl();
+                try rewrite(&t, path, generation);
+            }
             const now = clock.now();
             const left = app.flags.wait - (now - start);
             if (left <= 0) break;
@@ -94,4 +109,11 @@ pub fn snapshot(app: anytype, path: []const u8) !void {
         return;
     }
     return error.NoNativeWindow;
+}
+
+/// The view as it is now, to `path`: what `snapshot` writes while hot reloading.
+fn rewrite(t: *ui.Tester, path: []const u8, generation: usize) !void {
+    t.settle(2);
+    try t.screenshot(path);
+    std.debug.print("nanoui: wrote {s} (hot reload {d})\n", .{ path, generation });
 }

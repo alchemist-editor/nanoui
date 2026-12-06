@@ -304,6 +304,9 @@ pub const View = struct {
     /// frames. Does not imply GPU completion or presentation; must not
     /// mutate the UI tree.
     after_frame: ?*const fn (ptr: *anyopaque, c: *Context) void = null,
+    /// The function `build` calls, as `init` was given it: hot reloading
+    /// finds its newest version by its name (`nanoui.hot`).
+    target: ?*const anyopaque = null,
 
     /// `View.init(&state, State.view)` where `fn view(s: *State, c: *ui.Context) void`.
     pub fn init(ptr: anytype, comptime build_fn: fn (@TypeOf(ptr), *Context) void) View {
@@ -315,6 +318,7 @@ pub const View = struct {
                     build_fn(@as(P, @ptrCast(@alignCast(p))), c);
                 }
             }.call,
+            .target = if (@typeInfo(P) == .pointer and @typeInfo(P).pointer.size == .one) @ptrCast(&build_fn) else null,
         };
     }
 };

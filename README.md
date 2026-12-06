@@ -337,6 +337,9 @@ zig-out/bin/hello --nanoui-eval='nanoui.call("Greeter.greet","Ada").then(v => { 
 goes, so what an app loads as it draws (pictures, a map's tiles, replies)
 is there in the snapshot.
 
+`--nanoui-hot=OBJECT` reloads an app's code while it runs, keeping its
+windows and state ([docs/hot-reload.md](docs/hot-reload.md); macOS, Apple silicon).
+
 ## Platforms
 
 nanoui loads what each platform has instead of linking it, so every platform

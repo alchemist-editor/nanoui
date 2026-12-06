@@ -14,6 +14,7 @@
     },
     .paths = .{
         "tools/web/build.zig",
+        "tools/hot/build.zig",
         "build.zig",
         "build.zig.zon",
         "src",
