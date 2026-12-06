@@ -59,7 +59,13 @@ pub fn start(app: anytype, path: []const u8) void {
 
 pub fn startImpl(app: ?*App, path: []const u8) !void {
     if (!supported) return;
-    if (state != null) return error.AlreadyStarted;
+    if (state) |s| {
+        // The app before this one is gone (`detachImpl`): the same object,
+        // still watched, is this app's now.
+        if (s.app != null or !std.mem.eql(u8, s.path, path)) return error.AlreadyStarted;
+        s.app = app;
+        return;
+    }
     const gpa = std.heap.c_allocator;
     const s = try gpa.create(State);
     errdefer gpa.destroy(s);
@@ -69,6 +75,16 @@ pub fn startImpl(app: ?*App, path: []const u8) !void {
     // An object newer than the program is an edit made since it was built.
     if (newerThanProgram(s.path)) attempt(s) else s.reloader.prime(s.path);
     std.debug.print("nanoui: hot reloading from {s}\n", .{s.path});
+}
+
+/// The app is about to be freed (`App.destroy`): reloads go on, since code
+/// already loaded stays and a tester's views may still follow it, but none
+/// touches the app's windows again. The watch and what it has queued keep
+/// the state, which is never freed.
+pub fn detachImpl(app: *App) void {
+    if (!supported) return;
+    const s = state orelse return;
+    if (s.app == app) s.app = null;
 }
 
 /// How many times new code has been loaded since the app started.
@@ -205,7 +221,7 @@ fn attempt(s: *State) void {
     if (stale != 0) std.debug.print(", {d} left on old code (no function of that name now)", .{stale});
     if (d.fresh != 0) std.debug.print(", {d} new variables", .{d.fresh});
     if (d.inexact) std.debug.print(", relocations of earlier builds told apart by guess ({d} left out: restart the build that writes the object if this misbehaves)", .{d.stale});
-    if (d.resized != 0) std.debug.print(", {d} variables may have changed type ({s}): restart if so", .{ d.resized, d.first_resized });
+    if (d.resized != 0) std.debug.print(", {d} variables may have changed type ({s}): restart if so", .{ d.resized, d.firstResized() });
     std.debug.print("\n", .{});
 }
 

@@ -32,7 +32,10 @@ pub const Diag = struct {
     guessed: u32 = 0,
     /// Shared variables that seem larger than the program's: a changed type.
     resized: u32 = 0,
-    first_resized: []const u8 = "",
+    /// The first one's name, kept here: the object's own bytes are gone
+    /// by the time this is read.
+    resized_name: [80]u8 = undefined,
+    resized_len: usize = 0,
     /// The object lists relocations of earlier writes of it, and the object
     /// before it was not seen: which are its own was a guess, and this many
     /// that did not fit were left out.
@@ -41,6 +44,18 @@ pub const Diag = struct {
 
     pub fn message(d: *const Diag) []const u8 {
         return d.buf[0..d.len];
+    }
+
+    pub fn firstResized(d: *const Diag) []const u8 {
+        return d.resized_name[0..d.resized_len];
+    }
+
+    fn resizedAt(d: *Diag, name: []const u8) void {
+        if (d.resized == 0) {
+            d.resized_len = @min(name.len, d.resized_name.len);
+            @memcpy(d.resized_name[0..d.resized_len], name[0..d.resized_len]);
+        }
+        d.resized += 1;
     }
 
     pub fn fail(d: *Diag, comptime fmt: []const u8, args: anytype) error{HotLink} {
@@ -292,10 +307,7 @@ fn resolve(arena: std.mem.Allocator, host: *const Host, obj: Object, earlier: []
                     span.lo = @min(span.lo, addr.*);
                     span.hi = @max(span.hi, addr.*);
                     diag.shared += 1;
-                    if (!tlv and extents[i] > host.extent(found)) {
-                        if (diag.resized == 0) diag.first_resized = name;
-                        diag.resized += 1;
-                    }
+                    if (!tlv and extents[i] > host.extent(found)) diag.resizedAt(name);
                 } else if (count > 1) {
                     try unsure.append(arena, @intCast(i));
                 } else if (broughtEarlier(earlier, name)) |a| {

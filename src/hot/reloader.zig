@@ -22,7 +22,10 @@ pub const Reloader = struct {
     /// Oldest first. Never unloaded: their code may be running, and what
     /// they made may still be pointed at.
     images: std.ArrayList(*Image) = .empty,
-    /// The last object linked, by its bytes: the same file again is nothing new.
+    /// The last object given to the linker, by its bytes: the same file
+    /// again is nothing new, whether it linked or not. One that did not is
+    /// never tried twice: its tables are the history by then, and read
+    /// against themselves none of its relocations would be applied.
     last: u64 = 0,
     /// That object's relocation tables: one a compiler keeps up to date is
     /// read against them (`fresh.zig`).
@@ -36,7 +39,7 @@ pub const Reloader = struct {
     pub const Outcome = enum {
         /// New code is linked: `remap` gives its functions.
         loaded,
-        /// The file is what was linked last.
+        /// The file is what was linked last, or what failed to link last.
         unchanged,
     };
 
@@ -53,6 +56,7 @@ pub const Reloader = struct {
         const hash = std.hash.Wyhash.hash(bytes.len, bytes);
         if (hash == r.last) return .unchanged;
         r.diag = .{};
+        r.last = hash;
         const near = if (r.images.items.len == 0) r.host.hi else r.images.items[r.images.items.len - 1].end();
         const linked = linker.link(r.gpa, &r.host, obj, .{ .near = near, .earlier = r.images.items, .history = &r.history }, &r.diag);
         // Linked or not, the next object goes on from this one's tables.
@@ -60,7 +64,6 @@ pub const Reloader = struct {
         const img = try linked;
         errdefer img.destroy();
         try r.images.append(r.gpa, img);
-        r.last = hash;
         return .loaded;
     }
 

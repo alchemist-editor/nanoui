@@ -1,6 +1,7 @@
-//! Hot reloading's own test (`zig build test`): a program that links two
-//! newer versions of its `app` module into itself, from the objects named
-//! on its command line, and checks what the new code sees.
+//! Hot reloading's own test (`zig build test`): a program that links newer
+//! versions of its `app` module into itself, from the objects named on its
+//! command line, and checks what the new code sees. One version (the last
+//! named) it cannot take.
 const std = @import("std");
 const app = @import("app");
 const hot = @import("hot");
@@ -10,7 +11,7 @@ const Label = *const fn () []const u8;
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len != 3) return error.Usage;
+    if (args.len != 4) return error.Usage;
 
     try expect(app.view(3) == 9 + 100 + 10_000, "the program's own code");
 
@@ -37,12 +38,21 @@ pub fn main(init: std.process.Init) !void {
     const cube = only();
     try expect(cube != 0 and !reloader.orphaned(cube), "the newest's own function is no orphan");
 
+    // An object that needs what the program has not is refused, and says
+    // what; its names are still there once the object's bytes are freed.
+    // The same file again is not tried a second time.
+    if (reloader.load(args[3])) |_| return error.LoadedTheImpossible else |e| try expect(e == error.HotLink, "an object with a symbol from nowhere");
+    try expect(std.mem.indexOf(u8, reloader.diag.message(), "hot_fixture_nowhere") != null, "the missing symbol by name");
+    try expect(reloader.diag.resized >= 1 and std.mem.indexOf(u8, reloader.diag.firstResized(), "table") != null, "the variable that grew by name");
+    load(&reloader, args[3], .unchanged);
+    try expect(reloader.generation() == 1 and second(3) == 27 + 500 + 50_000 + 8_000_000, "the code from before goes on");
+
     // A second load goes on with the variable the first one brought, and is
     // found from either version before it.
     load(&reloader, args[2], .loaded);
     try expect(reloader.diag.fresh == 0, "no variable new to the second load");
     const third: View = @ptrFromInt(reloader.remap(@intFromPtr(second)) orelse return error.NoNewerView);
-    try expect(third(3) == 3 + 8_000_000, "the third version");
+    try expect(third(3) == 3 + 9_000_000, "the third version");
     try expect(reloader.remap(@intFromPtr(&app.view)) == @intFromPtr(third), "the newest from the program's");
     try expect(reloader.remap(@intFromPtr(third)) == null, "nothing newer than the newest");
     try expect(reloader.orphaned(cube), "a function the second load dropped is an orphan");

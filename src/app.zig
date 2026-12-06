@@ -234,6 +234,8 @@ pub const App = struct {
     }
 
     pub fn destroyImpl(self: *App) void {
+        // A reload after this must not look for the app's windows.
+        if (@import("hot.zig").supported) @import("hot.zig").detachImpl(self);
         while (self.windows.items.len > 0) {
             const w = self.windows.items[self.windows.items.len - 1];
             w.close();

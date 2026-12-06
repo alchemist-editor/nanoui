@@ -47,8 +47,9 @@ fn codeOnly(b: *std.Build, seen: *Seen, m: *Module) *Module {
     return copy;
 }
 
-/// The linker's own test, as a step that runs it: a program that loads two
-/// newer versions of one of its modules (`src/hot/fixture/`). Null where
+/// The linker's own test, as a step that runs it: a program that loads
+/// newer versions of one of its modules (`src/hot/fixture/`), one of which
+/// it cannot take. Null where
 /// hot reloading is not, or the program could not run here.
 pub fn fixture(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Step {
     const here = b.graph.host.result;
@@ -56,7 +57,7 @@ pub fn fixture(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     if (t.os.tag != .macos or t.cpu.arch != .aarch64 or here.os.tag != .macos or here.cpu.arch != .aarch64) return null;
     const hot = b.createModule(.{ .root_source_file = b.path("src/hot/reloader.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const run = b.addRunArtifact(b.addExecutable(.{ .name = "hot-fixture", .root_module = program(b, target, optimize, hot, "v1") }));
-    inline for (.{ "v2", "v3" }) |version| {
+    inline for (.{ "v2", "v3", "v4" }) |version| {
         const obj = b.addObject(.{ .name = "hot-fixture-" ++ version, .root_module = program(b, target, optimize, hot, version) });
         run.addFileArg(obj.getEmittedBin());
     }
