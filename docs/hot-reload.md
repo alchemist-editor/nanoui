@@ -24,7 +24,8 @@ zig-out/bin/gallery --nanoui-hot=zig-out/hot/gallery.o
 ```
 
 The app may be started before the object, or its folder, has ever been
-built: the first one that appears is loaded.
+built: the first one that appears is loaded. The same after the folder is
+deleted while the app runs: the next build's object is loaded.
 
 An app needs no code for it. Its build gets one step:
 

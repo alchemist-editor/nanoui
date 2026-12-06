@@ -38,8 +38,8 @@ const State = struct {
     /// The object file and its directory, watched.
     file: ?Source = null,
     dir: ?Source = null,
-    /// The directory is not there yet (a first build makes it): `dir` is
-    /// the nearest one above it that is, until it appears.
+    /// The directory is not there (a first build makes it, or it was
+    /// deleted): `dir` is the nearest one above it that is, until it appears.
     above: bool = false,
     /// Counts changes: a load waits until the file has been quiet a moment.
     seq: usize = 0,
@@ -241,12 +241,19 @@ fn attempt(s: *State) void {
 
 // The object's file and its directory, by libdispatch: a compiler writes
 // the file in place, or writes another and renames it over this one.
-const Source = struct { source: *anyopaque, fd: c_int };
+const Source = struct { source: *anyopaque, watched: *Watched };
+
+/// What a source's handlers are given. The descriptor is closed only once
+/// the source is done with it (`closed`): closed any sooner, its number
+/// goes to the next file opened, and the old source's end takes the new
+/// source's events with it.
+const Watched = struct { state: *State, fd: c_int };
 
 extern "c" var _dispatch_source_type_vnode: opaque {};
 extern "c" fn dispatch_source_create(kind: *anyopaque, handle: usize, mask: usize, queue: *anyopaque) ?*anyopaque;
 extern "c" fn dispatch_set_context(obj: *anyopaque, ctx: ?*anyopaque) void;
 extern "c" fn dispatch_source_set_event_handler_f(src: *anyopaque, handler: *const fn (?*anyopaque) callconv(.c) void) void;
+extern "c" fn dispatch_source_set_registration_handler_f(src: *anyopaque, handler: *const fn (?*anyopaque) callconv(.c) void) void;
 extern "c" fn dispatch_source_set_cancel_handler_f(src: *anyopaque, handler: *const fn (?*anyopaque) callconv(.c) void) void;
 extern "c" fn dispatch_resume(obj: *anyopaque) void;
 extern "c" fn dispatch_source_cancel(src: *anyopaque) void;
@@ -254,6 +261,7 @@ extern "c" fn dispatch_release(obj: *anyopaque) void;
 extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
 extern "c" fn close(fd: c_int) c_int;
 extern "c" fn stat(path: [*:0]const u8, buf: *[144]u8) c_int;
+extern "c" fn fstat(fd: c_int, buf: *[144]u8) c_int;
 extern "c" fn _NSGetExecutablePath(buf: [*]u8, len: *u32) c_int;
 
 /// `O_EVTONLY`: to be told of changes, without keeping the file from being replaced.
@@ -269,53 +277,130 @@ fn watch(s: *State) void {
 /// Watches the object's directory, or while there is none the nearest
 /// directory above it that exists: what makes the rest shows there.
 fn watchDir(s: *State) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    // A directory found may be gone before it is opened (a folder being
+    // deleted, file by file): then from the names again, further up.
+    for (0..8) |_| {
+        const pick = nearest(s, &buf) orelse return;
+        s.dir = source(s, pick.path, dirChanged) orelse continue;
+        s.above = pick.above;
+        return;
+    }
+}
+
+const Nearest = struct { path: [*:0]const u8, above: bool };
+
+/// The object's directory, or the nearest above it that there is.
+fn nearest(s: *const State, buf: *[std.fs.max_path_bytes]u8) ?Nearest {
     const own = std.fs.path.dirname(s.path) orelse ".";
     var dir = own;
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
     while (dir.len < buf.len) {
         @memcpy(buf[0..dir.len], dir);
         buf[dir.len] = 0;
-        s.dir = source(s, @ptrCast(&buf), dirChanged);
-        s.above = dir.len != own.len;
-        if (s.dir != null) return;
-        dir = std.fs.path.dirname(dir) orelse if (std.fs.path.isAbsolute(dir) or std.mem.eql(u8, dir, ".")) return else ".";
+        if (named(@ptrCast(buf)) != null) return .{ .path = @ptrCast(buf), .above = dir.len != own.len };
+        dir = std.fs.path.dirname(dir) orelse if (std.fs.path.isAbsolute(dir) or std.mem.eql(u8, dir, ".")) return null else ".";
     }
+    return null;
+}
+
+/// Which file or directory it is: its device and its number there.
+const Identity = struct { dev: i32, ino: u64 };
+
+fn identity(st: *const [144]u8) Identity {
+    // `st_dev` and `st_ino`, in macOS's 64-bit `struct stat`.
+    return .{ .dev = std.mem.readInt(i32, st[0..4], .little), .ino = std.mem.readInt(u64, st[8..16], .little) };
+}
+
+/// What `path` names now, if anything.
+fn named(path: [*:0]const u8) ?Identity {
+    var st: [144]u8 = undefined;
+    return if (stat(path, &st) == 0) identity(&st) else null;
+}
+
+/// What a watch is on.
+fn held(src: ?Source) ?Identity {
+    const it = src orelse return null;
+    var st: [144]u8 = undefined;
+    return if (fstat(it.watched.fd, &st) == 0) identity(&st) else null;
+}
+
+/// Whether the watches are on what the object's path names now.
+fn holds(s: *const State) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const pick = nearest(s, &buf);
+    const dir: ?Identity = if (pick) |p| named(p.path) else null;
+    return std.meta.eql(dir, held(s.dir)) and (pick == null or pick.?.above == s.above) and std.meta.eql(named(s.path), held(s.file));
 }
 
 fn source(s: *State, path: [*:0]const u8, handler: *const fn (?*anyopaque) callconv(.c) void) ?Source {
     const fd = open(path, event_only);
     if (fd < 0) return null;
-    const src = dispatch_source_create(@ptrCast(&_dispatch_source_type_vnode), @intCast(fd), vnode_events, @ptrCast(objc.mainQueue())) orelse {
+    const watched = s.gpa.create(Watched) catch {
         _ = close(fd);
         return null;
     };
-    dispatch_set_context(src, s);
+    watched.* = .{ .state = s, .fd = fd };
+    const src = dispatch_source_create(@ptrCast(&_dispatch_source_type_vnode), @intCast(fd), vnode_events, @ptrCast(objc.mainQueue())) orelse {
+        _ = close(fd);
+        s.gpa.destroy(watched);
+        return null;
+    };
+    dispatch_set_context(src, watched);
     dispatch_source_set_event_handler_f(src, handler);
+    dispatch_source_set_registration_handler_f(src, registered);
+    dispatch_source_set_cancel_handler_f(src, closed);
     dispatch_resume(src);
-    return .{ .source = src, .fd = fd };
+    return .{ .source = src, .watched = watched };
 }
 
+/// A watch is in place a moment after it is asked for, and what happens to
+/// its file or directory before that is never told (a folder deleted right
+/// after its file: the watch would be on a directory that is gone, for
+/// good). So once it is in place the names are looked at again.
+fn registered(ctx: ?*anyopaque) callconv(.c) void {
+    const watched: *Watched = @ptrCast(@alignCast(ctx.?));
+    const s = watched.state;
+    const current = (s.dir != null and s.dir.?.watched == watched) or (s.file != null and s.file.?.watched == watched);
+    if (!current) return;
+    if (!holds(s)) {
+        drop(&s.dir);
+        drop(&s.file);
+        watch(s);
+    }
+    // What the file holds may be newer than what was last read, too.
+    schedule(s);
+}
+
+/// Ends a watch. Its descriptor is closed when the source lets go of it.
 fn drop(src: *?Source) void {
     const it = src.* orelse return;
     dispatch_source_cancel(it.source);
     dispatch_release(it.source);
-    _ = close(it.fd);
     src.* = null;
 }
 
+/// A cancelled source has let go: no handler of it runs after this.
+fn closed(ctx: ?*anyopaque) callconv(.c) void {
+    const watched: *Watched = @ptrCast(@alignCast(ctx.?));
+    _ = close(watched.fd);
+    watched.state.gpa.destroy(watched);
+}
+
 fn fileChanged(ctx: ?*anyopaque) callconv(.c) void {
-    schedule(@ptrCast(@alignCast(ctx.?)));
+    const watched: *Watched = @ptrCast(@alignCast(ctx.?));
+    schedule(watched.state);
 }
 
 /// Something in the directory came, went or was renamed: the file may be
 /// another one now.
 fn dirChanged(ctx: ?*anyopaque) callconv(.c) void {
-    const s: *State = @ptrCast(@alignCast(ctx.?));
-    // A directory on the way to the object's may be there now: nearer.
-    if (s.above) {
-        drop(&s.dir);
-        watchDir(s);
-    }
+    const watched: *Watched = @ptrCast(@alignCast(ctx.?));
+    const s = watched.state;
+    // The watch is on a directory, not on its name: one on the way to the
+    // object's may be there now, or the one watched may be gone (a build
+    // folder deleted, to be made again). Either way, from its name again.
+    drop(&s.dir);
+    watchDir(s);
     drop(&s.file);
     s.file = source(s, s.path, fileChanged);
     schedule(s);
@@ -394,9 +479,80 @@ test "an object whose directory comes later is still watched" {
     platform.runUntil(0.4, &never);
     try std.testing.expect(s.file != null);
     try std.testing.expectEqual(0, s.reloader.generation());
+
+    // The folder deleted while the app runs, then made again: the watch
+    // steps back up, and comes down to the new one.
+    _ = c.unlink(file);
+    try std.testing.expectEqual(0, c.rmdir(dir));
+    platform.runUntil(0.1, &never);
+    try std.testing.expect(s.dir != null and s.above and s.file == null);
+    try std.testing.expectEqual(0, c.mkdir(dir, 0o755));
+    platform.runUntil(0.1, &never);
+    try std.testing.expect(s.dir != null and !s.above);
+    const again = open(file, 0x0200 | 0x1, @as(c_uint, 0o644));
+    try std.testing.expect(again >= 0);
+    _ = close(again);
+    platform.runUntil(0.1, &never);
+    try std.testing.expect(s.file != null);
 }
 
 fn testPath(buf: []u8, comptime fmt: []const u8, args: anytype) ![:0]const u8 {
     const text = try std.fmt.bufPrint(buf, fmt ++ "\x00", args);
     return text[0 .. text.len - 1 :0];
+}
+
+test "a folder deleted and made again while its watch is being moved" {
+    if (!supported) return error.SkipZigTest;
+    const c = struct {
+        extern "c" fn getpid() c_int;
+        extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+        extern "c" fn rmdir(path: [*:0]const u8) c_int;
+        extern "c" fn unlink(path: [*:0]const u8) c_int;
+        extern "c" fn usleep(us: c_uint) c_int;
+        /// What a build or `rm -r` does, from another thread: the second
+        /// step lands while the first is being answered.
+        const Job = struct {
+            dir: [*:0]const u8,
+            file: [*:0]const u8,
+            make: bool,
+            gap: c_uint,
+            fn run(j: *const @This()) void {
+                _ = usleep(2000);
+                if (j.make) _ = mkdir(j.dir, 0o755) else _ = unlink(j.file);
+                if (j.gap != 0) _ = usleep(j.gap);
+                if (j.make) _ = close(open(j.file, 0x0200 | 0x1, @as(c_uint, 0o644))) else _ = rmdir(j.dir);
+            }
+        };
+    };
+    var names: [4][96]u8 = undefined;
+    const root = try testPath(&names[0], "/tmp/nanoui-hot-moved-{d}", .{c.getpid()});
+    const out = try testPath(&names[1], "{s}/out", .{root});
+    const dir = try testPath(&names[2], "{s}/hot", .{out});
+    const file = try testPath(&names[3], "{s}/app.o", .{dir});
+    try std.testing.expectEqual(0, c.mkdir(root, 0o755));
+    defer _ = c.rmdir(root);
+    try std.testing.expectEqual(0, c.mkdir(out, 0o755));
+    defer _ = c.rmdir(out);
+    defer _ = c.rmdir(dir);
+    defer _ = c.unlink(file);
+    try startImpl(null, file);
+    defer stopImpl();
+    const s = state.?;
+    const platform = @import("platform.zig");
+    const clock = @import("ui/clock.zig");
+    var never: std.atomic.Value(bool) = .init(false);
+    for (0..60) |i| {
+        const job: c.Job = .{ .dir = dir, .file = file, .make = i % 2 == 0, .gap = @intCast(((i / 2) * 53) % 400) };
+        const thread = try std.Thread.spawn(.{}, c.Job.run, .{&job});
+        // Until the watches are on what is there now: never, if one was lost.
+        const end = clock.now() + 5;
+        var settled = false;
+        while (!settled and clock.now() < end) {
+            platform.runUntil(0.01, &never);
+            const there = named(file) != null;
+            settled = there == job.make and holds(s) and s.dir != null and s.above != there and (s.file != null) == there;
+        }
+        thread.join();
+        try std.testing.expect(settled);
+    }
 }
