@@ -148,7 +148,7 @@ pub fn link(gpa: std.mem.Allocator, host: *const Host, obj: Object, options: Opt
     // reach of an `adrp`. Further on, their addresses are read from slots.
     const text = mem.map(text_len, .code, options.near) catch return diag.fail("no memory for {d} bytes of code", .{text_len});
     errdefer mem.unmap(text);
-    const data = mem.mapBeside(data_len, text) catch |e| return diag.fail("no memory for {d} bytes of data beside the code ({s})", .{ data_len, @errorName(e) });
+    const data = mem.mapBeside(data_len, text) catch |e| return diag.fail("no room for {d} bytes of data in reach of the code at 0x{x} ({s})", .{ data_len, @intFromPtr(text.ptr), @errorName(e) });
     errdefer mem.unmap(data);
     for (obj.sections, base) |*s, *b| {
         const k = s.kind();

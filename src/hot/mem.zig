@@ -38,17 +38,46 @@ pub fn map(len: usize, kind: Kind, hint: usize) ![]u8 {
     return @as([*]u8, @ptrCast(got.?))[0..size];
 }
 
-/// `len` bytes for data that all of `code` reaches: after it, or wherever
-/// near it there is room.
+extern "c" var mach_task_self_: u32;
+extern "c" fn mach_vm_allocate(task: u32, addr: *u64, size: u64, flags: c_int) c_int;
+
+/// `len` bytes of zeros at exactly `addr`, or nothing when any of it is taken.
+fn mapAt(len: usize, addr: usize) ?[]u8 {
+    var at: u64 = addr;
+    // No flags: at this address, and never over what is there.
+    if (mach_vm_allocate(mach_task_self_, &at, len, 0) != 0) return null;
+    return @as([*]u8, @ptrFromInt(addr))[0..len];
+}
+
+/// How far apart the places tried for data are.
+const stride = 16 << 20;
+
+/// `len` bytes for data that all of `code` reaches: after it, or the
+/// nearest room on either side. The kernel is not asked where: a hint only
+/// helps while the place it names is free, and in an app that has run a
+/// while the room after its code often is not. So each place in reach is
+/// tried in turn, nearest first.
 pub fn mapBeside(len: usize, code: []const u8) ![]u8 {
-    var hint = @intFromPtr(code.ptr) + code.len;
-    for (0..16) |_| {
-        const got = try map(len, .data, hint);
-        if (reaches(code, @intFromPtr(got.ptr)) and reaches(code, @intFromPtr(got.ptr) + got.len)) return got;
-        unmap(got);
-        hint += 256 << 20;
+    const size = std.mem.alignForward(usize, @max(len, 1), page);
+    const start = @intFromPtr(code.ptr);
+    const end = std.mem.alignForward(usize, start + code.len, page);
+    // Nothing is ever below the program's first page (4 GB).
+    const floor = 1 << 32;
+    var up = end;
+    var down = if (start >= floor + size) start - size else 0;
+    while (true) {
+        const above = reaches(code, up + size);
+        const below = down >= floor and reaches(code, down);
+        if (!above and !below) return error.OutOfReach;
+        if (above) {
+            if (mapAt(size, up)) |got| return got;
+            up += stride;
+        }
+        if (below) {
+            if (mapAt(size, down)) |got| return got;
+            down = if (down >= floor + stride) down - stride else 0;
+        }
     }
-    return error.OutOfReach;
 }
 
 /// Whether an `adrp` anywhere in `code` reaches `to`.
@@ -71,4 +100,26 @@ pub fn writable(on: bool) void {
 /// Code just written is what the processor runs from here on.
 pub fn flush(code: []u8) void {
     sys_icache_invalidate(code.ptr, code.len);
+}
+
+test "data goes in the nearest room that the code reaches" {
+    if (comptime !(builtin.os.tag == .macos and builtin.cpu.arch == .aarch64)) return error.SkipZigTest;
+    const code = try map(4 * page, .code, 0);
+    defer unmap(code);
+    const after = @intFromPtr(code.ptr) + code.len;
+    // Free room right after the code: there.
+    const first = try mapBeside(page, code);
+    defer unmap(first);
+    try std.testing.expect(reaches(code, @intFromPtr(first.ptr)) and reaches(code, @intFromPtr(first.ptr) + first.len));
+    // That place is now taken (by `first`, or by whatever was there already):
+    // the next is somewhere else in reach, and no part of it is in use.
+    const second = try mapBeside(3 * page, code);
+    defer unmap(second);
+    try std.testing.expect(reaches(code, @intFromPtr(second.ptr)) and reaches(code, @intFromPtr(second.ptr) + second.len));
+    try std.testing.expect(@intFromPtr(second.ptr) != after);
+    const a = @intFromPtr(first.ptr);
+    const b = @intFromPtr(second.ptr);
+    try std.testing.expect(b >= a + first.len or b + second.len <= a);
+    for (second) |byte| try std.testing.expectEqual(0, byte);
+    second[0] = 1;
 }
