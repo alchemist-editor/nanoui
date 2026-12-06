@@ -15,6 +15,17 @@ nanoui: hot reloading from zig-out/hot/counter.o
 nanoui: hot reload 1 in 63 ms: 1 views on new code
 ```
 
+Every example has such a step, `hot-<example>` (`hot` is the counter's). The
+gallery, with its pages in a dozen files:
+
+```sh
+zig build hot-gallery --watch
+zig-out/bin/gallery --nanoui-hot=zig-out/hot/gallery.o
+```
+
+The app may be started before the object, or its folder, has ever been
+built: the first one that appears is loaded.
+
 An app needs no code for it. Its build gets one step:
 
 ```zig
@@ -138,8 +149,10 @@ information of its own: a stack trace through it shows addresses.
 ## Tests
 
 `zig build test-hot` (part of `zig build test` on an Apple silicon Mac)
-builds `src/hot/fixture/`: a program that links two later versions of one of
+builds `src/hot/fixture/`: a program that links later versions of one of
 its own modules into itself and checks what each sees: the program's
 variables, a thread-local, a variable an edit added, constants, functions by
-name, a function an edit removed. `src/hot/object.zig` and
-`src/hot/fixup.zig` have unit tests of their own.
+name, a function an edit removed, and a version it has to refuse.
+`src/hot/object.zig`, `fixup.zig`, `fresh.zig` and `mem.zig` have unit tests
+of their own, and `src/hot.zig` one for a watch that starts before the
+object's folder exists.

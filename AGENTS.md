@@ -191,6 +191,7 @@ zig build test-bin -Dtarget=aarch64-linux-gnu --prefix zig-out/linux   # Linux t
 zig build lines           # enforce the 600-line limit
 zig build hot --watch     # the counter example's code as an object, rebuilt on every save:
 zig-out/bin/counter --nanoui-hot=zig-out/hot/counter.o   # ... which the running counter reloads
+zig build hot-gallery --watch   # the same for any example (hot-<example>): zig-out/hot/gallery.o
 zig build run-hello       # webview + typed IPC
 zig build run-counter     # native UI
 zig build run-gallery     # native UI widgets

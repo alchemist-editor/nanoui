@@ -38,6 +38,9 @@ const State = struct {
     /// The object file and its directory, watched.
     file: ?Source = null,
     dir: ?Source = null,
+    /// The directory is not there yet (a first build makes it): `dir` is
+    /// the nearest one above it that is, until it appears.
+    above: bool = false,
     /// Counts changes: a load waits until the file has been quiet a moment.
     seq: usize = 0,
 };
@@ -85,6 +88,17 @@ pub fn detachImpl(app: *App) void {
     if (!supported) return;
     const s = state orelse return;
     if (s.app == app) s.app = null;
+}
+
+/// Ends the watch, for a test: what was loaded stays, and so does the
+/// state, which a change already on its way may still be handed.
+pub fn stopImpl() void {
+    if (!supported) return;
+    const s = state orelse return;
+    drop(&s.file);
+    drop(&s.dir);
+    s.seq += 1;
+    state = null;
 }
 
 /// How many times new code has been loaded since the app started.
@@ -248,14 +262,24 @@ const event_only = 0x8000;
 const vnode_events = 0x1 | 0x2 | 0x4 | 0x8 | 0x20;
 
 fn watch(s: *State) void {
-    const dir = std.fs.path.dirname(s.path) orelse ".";
+    watchDir(s);
+    s.file = source(s, s.path, fileChanged);
+}
+
+/// Watches the object's directory, or while there is none the nearest
+/// directory above it that exists: what makes the rest shows there.
+fn watchDir(s: *State) void {
+    const own = std.fs.path.dirname(s.path) orelse ".";
+    var dir = own;
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    if (dir.len < buf.len) {
+    while (dir.len < buf.len) {
         @memcpy(buf[0..dir.len], dir);
         buf[dir.len] = 0;
         s.dir = source(s, @ptrCast(&buf), dirChanged);
+        s.above = dir.len != own.len;
+        if (s.dir != null) return;
+        dir = std.fs.path.dirname(dir) orelse if (std.fs.path.isAbsolute(dir) or std.mem.eql(u8, dir, ".")) return else ".";
     }
-    s.file = source(s, s.path, fileChanged);
 }
 
 fn source(s: *State, path: [*:0]const u8, handler: *const fn (?*anyopaque) callconv(.c) void) ?Source {
@@ -287,6 +311,11 @@ fn fileChanged(ctx: ?*anyopaque) callconv(.c) void {
 /// another one now.
 fn dirChanged(ctx: ?*anyopaque) callconv(.c) void {
     const s: *State = @ptrCast(@alignCast(ctx.?));
+    // A directory on the way to the object's may be there now: nearer.
+    if (s.above) {
+        drop(&s.dir);
+        watchDir(s);
+    }
     drop(&s.file);
     s.file = source(s, s.path, fileChanged);
     schedule(s);
@@ -324,4 +353,50 @@ fn modified(path: [*:0]const u8) ?i128 {
     const sec = std.mem.readInt(i64, st[48..56], .little);
     const nsec = std.mem.readInt(i64, st[56..64], .little);
     return @as(i128, sec) * std.time.ns_per_s + nsec;
+}
+
+test "an object whose directory comes later is still watched" {
+    if (!supported) return error.SkipZigTest;
+    const c = struct {
+        extern "c" fn getpid() c_int;
+        extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+        extern "c" fn rmdir(path: [*:0]const u8) c_int;
+        extern "c" fn unlink(path: [*:0]const u8) c_int;
+    };
+    var names: [4][96]u8 = undefined;
+    const root = try testPath(&names[0], "/tmp/nanoui-hot-{d}", .{c.getpid()});
+    const out = try testPath(&names[1], "{s}/out", .{root});
+    const dir = try testPath(&names[2], "{s}/hot", .{out});
+    const file = try testPath(&names[3], "{s}/app.o", .{dir});
+    try std.testing.expectEqual(0, c.mkdir(root, 0o755));
+    defer _ = c.rmdir(root);
+    try startImpl(null, file);
+    defer stopImpl();
+    const s = state.?;
+    // Neither `out` nor `out/hot` is there: the watch is on what is.
+    try std.testing.expect(s.dir != null and s.above and s.file == null);
+
+    const platform = @import("platform.zig");
+    var never: std.atomic.Value(bool) = .init(false);
+    try std.testing.expectEqual(0, c.mkdir(out, 0o755));
+    defer _ = c.rmdir(out);
+    platform.runUntil(0.1, &never);
+    try std.testing.expect(s.above);
+    try std.testing.expectEqual(0, c.mkdir(dir, 0o755));
+    defer _ = c.rmdir(dir);
+    platform.runUntil(0.1, &never);
+    try std.testing.expect(s.dir != null and !s.above and s.file == null);
+    // The file itself, which is not an object: watched, and nothing loaded.
+    const fd = open(file, 0x0200 | 0x1, @as(c_uint, 0o644));
+    try std.testing.expect(fd >= 0);
+    _ = close(fd);
+    defer _ = c.unlink(file);
+    platform.runUntil(0.4, &never);
+    try std.testing.expect(s.file != null);
+    try std.testing.expectEqual(0, s.reloader.generation());
+}
+
+fn testPath(buf: []u8, comptime fmt: []const u8, args: anytype) ![:0]const u8 {
+    const text = try std.fmt.bufPrint(buf, fmt ++ "\x00", args);
+    return text[0 .. text.len - 1 :0];
 }

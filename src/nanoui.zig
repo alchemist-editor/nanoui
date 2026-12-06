@@ -210,6 +210,7 @@ test {
     _ = @import("hot/fixup.zig");
     _ = @import("hot/fresh.zig");
     _ = @import("hot/mem.zig");
+    _ = hot;
     _ = haptics;
     _ = location;
     _ = map;

@@ -174,10 +174,14 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(exe);
         if (std.mem.eql(u8, name, "ruler"))
             b.step("ruler", "Build the native ruler example").dependOn(&b.addInstallArtifact(exe, .{}).step);
-        if (std.mem.eql(u8, name, "counter")) {
+        if (std.mem.eql(u8, name, "counter"))
             b.step("counter", "Build the native counter example").dependOn(&b.addInstallArtifact(exe, .{}).step);
-            // `zig build hot --watch`, and `zig-out/bin/counter --nanoui-hot=zig-out/hot/counter.o`.
-            if (os == .macos) b.step("hot", "Build the object the counter example hot reloads from").dependOn(&hot.object(b, exe).step);
+        // Hot reloading (docs/hot-reload.md): `zig build hot-gallery --watch`, and
+        // `zig-out/bin/gallery --nanoui-hot=zig-out/hot/gallery.o`. `hot` is the counter's.
+        if (os == .macos and target.result.cpu.arch == .aarch64) {
+            const object = &hot.object(b, exe).step;
+            b.step(b.fmt("hot-{s}", .{name}), b.fmt("Build the object the {s} example hot reloads from", .{name})).dependOn(object);
+            if (std.mem.eql(u8, name, "counter")) b.step("hot", "Build the object the counter example hot reloads from").dependOn(object);
         }
         const run = b.addRunArtifact(exe);
         run.addPassthruArgs();
