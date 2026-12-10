@@ -18,6 +18,33 @@ const map_private = 0x0002;
 const map_anon = 0x1000;
 const map_jit = 0x0800;
 
+/// Pages a terabyte up, for what a load only reads and works out (the
+/// object's bytes, its atoms): left to the kernel, they take the free room
+/// near the program, which the code and data loaded must be in reach of.
+pub const far: std.mem.Allocator = .{ .ptr = undefined, .vtable = &far_vtable };
+
+const far_vtable: std.mem.Allocator.VTable = .{ .alloc = farAlloc, .resize = farResize, .remap = farRemap, .free = farFree };
+const far_hint = 1 << 40;
+
+fn farAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+    if (alignment.toByteUnits() > page) return null;
+    const got = mmap(@ptrFromInt(far_hint), std.mem.alignForward(usize, @max(len, 1), page), prot_read | prot_write, map_private | map_anon, -1, 0);
+    if (got == null or @intFromPtr(got) == std.math.maxInt(usize)) return null;
+    return @ptrCast(got.?);
+}
+
+fn farResize(_: *anyopaque, memory: []u8, _: std.mem.Alignment, new_len: usize, _: usize) bool {
+    return std.mem.alignForward(usize, new_len, page) <= std.mem.alignForward(usize, memory.len, page);
+}
+
+fn farRemap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret: usize) ?[*]u8 {
+    return if (farResize(ctx, memory, alignment, new_len, ret)) memory.ptr else null;
+}
+
+fn farFree(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
+    _ = munmap(memory.ptr, std.mem.alignForward(usize, @max(memory.len, 1), page));
+}
+
 /// How far apart two addresses may be and still be reached by `adrp`, less a margin.
 pub const reach = 0xf000_0000;
 
@@ -100,6 +127,14 @@ pub fn writable(on: bool) void {
 /// Code just written is what the processor runs from here on.
 pub fn flush(code: []u8) void {
     sys_icache_invalidate(code.ptr, code.len);
+}
+
+test "far pages are far" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const b = try far.alloc(u8, 3 * page + 1);
+    defer far.free(b);
+    b[b.len - 1] = 1;
+    try std.testing.expect(@intFromPtr(b.ptr) >= 1 << 36);
 }
 
 test "data goes in the nearest room that the code reaches" {

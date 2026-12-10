@@ -226,7 +226,7 @@ pub fn link(gpa: std.mem.Allocator, arena: std.mem.Allocator, host: *const Host,
     // reach of an `adrp`. Further on, their addresses are read from slots.
     const text = mem.map(text_len, .code, options.near) catch return diag.fail("no memory for {d} bytes of code", .{text_len});
     errdefer mem.unmap(text);
-    const data = mem.mapBeside(data_len, text) catch |e| return diag.fail("no room for {d} bytes of data in reach of the code at 0x{x} ({s})", .{ data_len, @intFromPtr(text.ptr), @errorName(e) });
+    const data = mem.mapBeside(data_len, text) catch |e| return diag.fail("no room for {d} bytes of data in reach of the {d} bytes of code at 0x{x} ({s})", .{ data_len, text.len, @intFromPtr(text.ptr), @errorName(e) });
     errdefer mem.unmap(data);
 
     const atom_addr = try arena.alloc(usize, atoms.list.len);

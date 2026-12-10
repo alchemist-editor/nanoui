@@ -79,14 +79,15 @@ pub const Reloader = struct {
         // Read whole, not mapped: the file may be written again while its
         // code runs, and a mapping would change under the link.
         const bytes = readFile(path) orelse return error.NotReady;
-        defer std.heap.page_allocator.free(bytes);
+        defer mem.far.free(bytes);
         const obj = object.Object.parse(bytes) catch return error.NotReady;
         const hash = atoms_mod.hashBytes(bytes);
         if (hash == r.last) return .unchanged;
         r.diag = .{};
         r.last = hash;
-        // Its pages go back to the system after: a load reads a lot once.
-        var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        // Far from the program, and back to the system after: a load reads
+        // a lot once.
+        var arena_state: std.heap.ArenaAllocator = .init(mem.far);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const linked = r.linkChanges(arena, obj);
@@ -116,7 +117,7 @@ pub const Reloader = struct {
     /// only a change to it is loaded.
     pub fn prime(r: *Reloader, path: [*:0]const u8) void {
         const bytes = readFile(path) orelse return;
-        defer std.heap.page_allocator.free(bytes);
+        defer mem.far.free(bytes);
         r.last = atoms_mod.hashBytes(bytes);
         if (object.Object.parse(bytes)) |obj| r.history.remember(r.gpa, obj) catch {} else |_| {}
     }
@@ -346,7 +347,7 @@ fn readFile(path: [*:0]const u8) ?[]u8 {
     defer _ = close(fd);
     const size = lseek(fd, 0, 2);
     if (size <= 0 or lseek(fd, 0, 0) != 0) return null;
-    const bytes = std.heap.page_allocator.alloc(u8, @intCast(size)) catch return null;
+    const bytes = mem.far.alloc(u8, @intCast(size)) catch return null;
     var done: usize = 0;
     while (done < bytes.len) {
         const n = read(fd, bytes.ptr + done, bytes.len - done);
@@ -356,7 +357,7 @@ fn readFile(path: [*:0]const u8) ?[]u8 {
     // Shorter or longer than it was: still being written.
     var one: [1]u8 = undefined;
     if (done != bytes.len or read(fd, &one, 1) != 0) {
-        std.heap.page_allocator.free(bytes);
+        mem.far.free(bytes);
         return null;
     }
     return bytes;
