@@ -9,10 +9,14 @@
 //! its newest version and drawn again, and as a view is built from the top
 //! on every frame, everything it calls is the new code.
 //!
+//! The first reload loads the whole object; each one after it only the
+//! functions and constants that changed, and the copy of a changed function
+//! loaded before is sent on to the new one.
+//!
 //! What it cannot do: change a type that values already alive have (a field
 //! added to the state: restart), or add a thread-local variable. A function
-//! pointer the app stored before the reload still runs the code it was
-//! taken from, which stays loaded; `remap` gives its newest version.
+//! pointer the app stored before the first reload still runs the program's
+//! code, which stays as it is; `remap` gives its newest version.
 const std = @import("std");
 const builtin = @import("builtin");
 const ui = @import("ui/ui.zig");
@@ -231,7 +235,14 @@ fn attempt(s: *State) void {
     const views = count[@backingInt(Pointed.new)];
     const stale = count[@backingInt(Pointed.orphan)];
     const d = &s.reloader.diag;
-    std.debug.print("nanoui: hot reload {d} in {d:.0} ms: {d} views on new code", .{ s.reloader.generation(), (clock.now() - began) * 1000, views });
+    std.debug.print("nanoui: hot reload {d} in {d:.0} ms: {d} views re-pointed", .{ s.reloader.generation(), (clock.now() - began) * 1000, views });
+    const mb = @as(f64, @floatFromInt(d.code_bytes + d.constant_bytes)) / (1 << 20);
+    if (d.whole) {
+        std.debug.print(", all of its code loaded ({d:.1} MB)", .{mb});
+        if (d.renumbered) std.debug.print(" as the object is another compilation's (a restarted build?)", .{});
+    } else {
+        std.debug.print(", {d} functions and constants loaded ({d:.2} MB), {d} earlier copies sent on to them", .{ d.atoms, mb, d.patched });
+    }
     if (stale != 0) std.debug.print(", {d} left on old code (no function of that name now)", .{stale});
     if (d.fresh != 0) std.debug.print(", {d} new variables", .{d.fresh});
     if (d.inexact) std.debug.print(", relocations of earlier builds told apart by guess ({d} left out: restart the build that writes the object if this misbehaves)", .{d.stale});

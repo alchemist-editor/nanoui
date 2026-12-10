@@ -7,18 +7,24 @@
 //! not define (libc, frameworks, C libraries linked into the program) is the
 //! program's too. Nothing of the program is overwritten or unloaded: code
 //! already running, on any thread, runs on.
+//!
+//! Only the atoms (`atoms.zig`) the caller marks are loaded: the rest are
+//! where the caller says they already are, in the program or in an image
+//! linked before. `reloader.zig` decides which.
 const std = @import("std");
 const object = @import("object.zig");
 const host_mod = @import("host.zig");
 const mem = @import("mem.zig");
 const fixup = @import("fixup.zig");
 const relocate = @import("relocate.zig");
+const atoms_mod = @import("atoms.zig");
+
+const Atoms = atoms_mod.Atoms;
 
 const Host = host_mod.Host;
 const Object = object.Object;
 const Section = object.Section;
 const none = host_mod.none;
-const loaded = relocate.loaded;
 
 /// What a link did, or why it could not.
 pub const Diag = struct {
@@ -41,6 +47,18 @@ pub const Diag = struct {
     /// that did not fit were left out.
     inexact: bool = false,
     stale: u32 = 0,
+    /// What was loaded: atoms and their bytes, of code and of constants.
+    atoms: u32 = 0,
+    code_bytes: usize = 0,
+    constant_bytes: usize = 0,
+    /// Functions and constants left where they already were.
+    reused: u32 = 0,
+    /// Earlier copies of a function now sent on to the new one.
+    patched: u32 = 0,
+    /// All of the object was loaded: the first load, or one from another
+    /// compilation, which numbers errors its own way (`renumbered`).
+    whole: bool = false,
+    renumbered: bool = false,
 
     pub fn message(d: *const Diag) []const u8 {
         return d.buf[0..d.len];
@@ -76,8 +94,25 @@ pub const Options = struct {
     near: usize,
     /// Images linked before, oldest first.
     earlier: []const *const Image = &.{},
-    /// The relocation tables of the object linked before.
-    history: ?*const @import("fresh.zig").History = null,
+};
+
+/// Which atoms to load, and where the others are.
+pub const Selection = struct {
+    /// By atom: load it into the new image. Variables are decided here.
+    load: []bool,
+    /// By atom: where a code or constant atom not loaded is now.
+    current: []usize,
+    /// All of the object, with nothing of an earlier image.
+    whole: bool = false,
+};
+
+/// What `link` placed, by atom: kept by the caller to send earlier copies on.
+pub const Placed = struct {
+    image: *Image,
+    /// Each atom's address now (0 for one nothing refers to).
+    atom_addr: []usize,
+    /// Each loaded code atom's island, by atom: `Image.island`.
+    island_of: []u32,
 };
 
 /// An object linked into the program. It keeps nothing of the object's
@@ -93,11 +128,19 @@ pub const Image = struct {
     /// The variables it brought, which the program did not have: an image
     /// linked later shares them.
     owned: []Named,
+    /// The two tables of stubs, before and after the code, and where the
+    /// islands start in each: one 16-byte stub per function this image
+    /// brought, unused until a later image has a new version of it. Its
+    /// first instruction then branches to the island, which goes on to the
+    /// new version (`forward`).
+    tables: [2]usize = .{ 0, 0 },
+    islands_at: usize = 0,
+    /// Where its constants end in `data`: the variables it brought follow.
+    constants_end: usize = 0,
 
-    /// The function `name`, as this image has it.
-    pub fn find(img: *const Image, name: []const u8) ?usize {
-        for (img.funcs) |f| if (std.mem.eql(u8, f.name, name)) return f.addr;
-        return null;
+    /// Island `i`'s address in table `t`.
+    pub fn island(img: *const Image, t: usize, i: u32) usize {
+        return img.tables[t] + img.islands_at + @as(usize, i) * fixup.stub_size;
     }
 
     /// The name of the function at `addr`, when it is one of this image's.
@@ -130,53 +173,91 @@ const rtld_default: ?*anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -2)
 
 const weak_definition = 0x0080;
 
-/// Links `obj` against `host`. The object's bytes are only read here. On `error.HotLink`, `diag.message()` says why.
-pub fn link(gpa: std.mem.Allocator, host: *const Host, obj: Object, options: Options, diag: *Diag) !*Image {
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
+/// Links the atoms of `obj` that `sel` marks against `host`. The object's
+/// bytes are only read here. On `error.HotLink`, `diag.message()` says why.
+/// `arena` holds what is returned besides the image.
+pub fn link(gpa: std.mem.Allocator, arena: std.mem.Allocator, host: *const Host, obj: Object, atoms: *const Atoms, sel: Selection, options: Options, diag: *Diag) !Placed {
     const nsyms = obj.symbols.len;
-    const plan: relocate.Plan = try .init(arena, obj);
+    const load = sel.load;
+
+    const addrs = try arena.alloc(usize, nsyms);
+    @memset(addrs, 0);
+    // The variables this object brings, by symbol: loaded as atoms.
+    var brought: std.ArrayList(u32) = .empty;
+    try resolve(arena, host, obj, options.earlier, addrs, &brought, diag);
+    for (brought.items) |i| {
+        const a = atoms.of_sym[i];
+        if (a != atoms_mod.none) load[a] = true;
+    }
+
+    const plan: relocate.Plan = try .init(arena, obj, atoms, load);
     const stubs = plan.stubs;
     const slots = plan.slots;
+    var islands: u32 = 0;
+    for (atoms.list, load) |*a, l| {
+        if (l and a.kind == .code) islands += 1;
+    }
 
-    // Where each section goes: code between two tables of its stubs, so a
-    // branch anywhere in up to 256 MB of code reaches one of them; the slots,
-    // then constants and variables.
-    const base = try arena.alloc(usize, obj.sections.len);
-    @memset(base, 0);
-    var text_len: usize = @as(usize, stubs) * fixup.stub_size;
+    // Code between two tables of stubs and islands, so a branch anywhere in
+    // up to 256 MB of code reaches one of them; the slots, then constants
+    // and variables.
+    const table_len = @as(usize, stubs + islands) * fixup.stub_size;
+    const offset = try arena.alloc(usize, atoms.list.len);
+    var text_len: usize = table_len;
     var data_len: usize = @as(usize, slots) * 8;
-    for (obj.sections, base) |*s, *b| {
-        const k = s.kind();
-        if (!loaded(k)) continue;
-        const cursor = if (k == .code) &text_len else &data_len;
-        cursor.* = std.mem.alignForward(usize, cursor.*, @as(usize, 1) << @intCast(@min(s.alignment, 14)));
-        b.* = cursor.*;
-        cursor.* += s.size;
+    // Code, then constants, then the variables brought.
+    var constants_len: usize = 0;
+    for ([_]bool{ true, false }) |first| {
+        for (atoms.list, load, offset) |*a, l, *o| {
+            if (!l or (a.kind != .data and a.kind != .zero) == !first) continue;
+            const cursor = if (a.kind == .code) &text_len else &data_len;
+            cursor.* = std.mem.alignForward(usize, cursor.*, alignmentOf(obj, a));
+            o.* = cursor.*;
+            cursor.* += a.size;
+            if (a.kind == .code) diag.code_bytes += a.size else if (a.kind == .constant) diag.constant_bytes += a.size;
+            if (a.loadable()) diag.atoms += 1;
+        }
+        if (first) constants_len = data_len;
     }
     const stubs_at = std.mem.alignForward(usize, text_len, 16);
-    text_len = stubs_at + @as(usize, stubs) * fixup.stub_size;
+    text_len = stubs_at + table_len;
 
     // Near the program while there is room there: its variables are then in
     // reach of an `adrp`. Further on, their addresses are read from slots.
     const text = mem.map(text_len, .code, options.near) catch return diag.fail("no memory for {d} bytes of code", .{text_len});
     errdefer mem.unmap(text);
-    const data = mem.mapBeside(data_len, text) catch |e| return diag.fail("no room for {d} bytes of data in reach of the code at 0x{x} ({s})", .{ data_len, @intFromPtr(text.ptr), @errorName(e) });
+    const data = mem.mapBeside(data_len, text) catch |e| return diag.fail("no room for {d} bytes of data in reach of the {d} bytes of code at 0x{x} ({s})", .{ data_len, text.len, @intFromPtr(text.ptr), @errorName(e) });
     errdefer mem.unmap(data);
-    for (obj.sections, base) |*s, *b| {
-        const k = s.kind();
-        if (loaded(k)) b.* += @intFromPtr(if (k == .code) text.ptr else data.ptr);
+
+    const atom_addr = try arena.alloc(usize, atoms.list.len);
+    const island_of = try arena.alloc(u32, atoms.list.len);
+    @memset(island_of, atoms_mod.none);
+    var next_island: u32 = 0;
+    for (atoms.list, load, offset, sel.current, atom_addr, island_of) |*a, l, o, now, *addr, *isl| {
+        if (!l) {
+            addr.* = if (a.loadable()) now else 0;
+            continue;
+        }
+        addr.* = o + @intFromPtr(if (a.kind == .code) text.ptr else data.ptr);
+        if (a.kind == .code) {
+            isl.* = next_island;
+            next_island += 1;
+        }
+    }
+    // Every symbol that starts an atom of code or constants is where it is;
+    // a variable is the program's, or this image's when it brings it.
+    for (obj.symbols, addrs, 0..) |n, *addr, i| {
+        if (n.type() != .section) continue;
+        const a = atoms.of_sym[i];
+        if (a == atoms_mod.none) continue;
+        if (atoms.list[a].loadable() or (load[a] and addr.* == 0)) addr.* = atom_addr[a];
+    }
+    // A variable brought, under a second name.
+    for (brought.items) |i| {
+        if (addrs[i] == 0 and atoms.of_sym[i] != atoms_mod.none) addrs[i] = atom_addr[atoms.of_sym[i]];
     }
 
-    const addrs = try arena.alloc(usize, nsyms);
-    @memset(addrs, 0);
-    // The variables this object brings, by symbol.
-    var brought: std.ArrayList(u32) = .empty;
-    try resolve(arena, host, obj, options.earlier, base, addrs, &brought, diag);
-
-    diag.inexact = @import("fresh.zig").guesses(obj, options.history) != 0;
+    diag.inexact = atoms.guessed != 0;
 
     // Contents, then every reference in them.
     mem.writable(true);
@@ -184,41 +265,82 @@ pub fn link(gpa: std.mem.Allocator, host: *const Host, obj: Object, options: Opt
         mem.writable(false);
         mem.flush(text);
     }
-    for (obj.sections, base) |*s, b| {
-        const k = s.kind();
-        if (!loaded(k) or k == .zero) continue;
-        @memcpy(@as([*]u8, @ptrFromInt(b))[0..s.size], obj.contents(s));
+    for (atoms.list, load, atom_addr) |*a, l, addr| {
+        if (!l or a.kind == .zero) continue;
+        @memcpy(@as([*]u8, @ptrFromInt(addr))[0..a.size], atoms.bytes(obj, a));
     }
     var ctx: relocate.Relocator = .{
         .obj = obj,
-        .base = base,
+        .atoms = atoms,
+        .atom_addr = atom_addr,
         .addrs = addrs,
         .plan = &plan,
         .text = text,
         .stubs = .{ @intFromPtr(text.ptr), @intFromPtr(text.ptr) + stubs_at },
         .slots = @intFromPtr(data.ptr),
         .diag = diag,
-        .history = options.history,
         .lenient = diag.inexact,
     };
     // Every slot holds its symbol's address, asked for or not.
     for (plan.slot_of, addrs) |slot, addr| {
         if (slot != none) @as(*align(1) u64, @ptrFromInt(ctx.slots + @as(usize, slot) * 8)).* = addr;
     }
-    for (obj.sections, 0..) |*s, i| {
-        if (loaded(s.kind())) try ctx.section(s, i);
+    for (load, 0..) |l, i| {
+        if (l) try ctx.atom(@intCast(i));
     }
     if (ctx.missing != 0) return diag.fail("{d} symbols the program does not have, the first: {s}", .{ ctx.missing, ctx.first_missing });
 
-    return keep(gpa, obj, addrs, brought.items, text, data);
+    const img = try keep(gpa, obj, atoms, load, addrs, brought.items, text, data);
+    img.tables = .{ @intFromPtr(text.ptr), @intFromPtr(text.ptr) + stubs_at };
+    img.islands_at = @as(usize, stubs) * fixup.stub_size;
+    img.constants_end = @intFromPtr(data.ptr) + constants_len;
+    return .{ .image = img, .atom_addr = atom_addr, .island_of = island_of };
 }
 
-/// The image, with the names it needs copied out of the object.
-fn keep(gpa: std.mem.Allocator, obj: Object, addrs: []const usize, brought: []const u32, text: []u8, data: []u8) !*Image {
+/// How an atom is aligned in the object: by its section, no more than its
+/// address there shows.
+fn alignmentOf(obj: Object, a: *const atoms_mod.Atom) usize {
+    const s = &obj.sections[a.sect];
+    const most = @as(usize, 1) << @intCast(@min(s.alignment, 14));
+    if (a.start == 0) return most;
+    const shown = @as(usize, 1) << @intCast(@min(@ctz(a.start), 14));
+    return @min(most, shown);
+}
+
+/// Sends the function at `entry`, a copy in an earlier image, on to its new
+/// version at `to`: its first instruction becomes a branch to `to`, or to
+/// the copy's island when `to` is further than a branch reaches. Code
+/// running in the copy goes on; a call to it from then on is the new
+/// version's. Writes code: call between `mem.writable(true)` and `(false)`.
+pub fn forward(img: *const Image, island: u32, entry: usize, to: usize) !void {
+    const first: *u32 = @ptrFromInt(entry);
+    if (fixup.branch(0x14000000, entry, to)) |b| {
+        @atomicStore(u32, first, b, .release);
+        mem.flush(@as([*]u8, @ptrFromInt(entry))[0..4]);
+        return;
+    } else |_| {}
+    if (island == atoms_mod.none) return error.NoIsland;
+    for (0..2) |t| {
+        const at = img.island(t, island);
+        const b = fixup.branch(0x14000000, entry, at) catch continue;
+        // The address first: a thread may be in the island already, on its
+        // way to a version before this one.
+        fixup.writeStub(@ptrFromInt(at), to);
+        mem.flush(@as([*]u8, @ptrFromInt(at))[0..fixup.stub_size]);
+        @atomicStore(u32, first, b, .release);
+        mem.flush(@as([*]u8, @ptrFromInt(entry))[0..4]);
+        return;
+    }
+    return error.OutOfReach;
+}
+
+/// The image, with the names it needs copied out of the object: those of
+/// the functions it brought, and of the variables.
+fn keep(gpa: std.mem.Allocator, obj: Object, atoms: *const Atoms, load: []const bool, addrs: []const usize, brought: []const u32, text: []u8, data: []u8) !*Image {
     var nfuncs: usize = 0;
     var bytes: usize = 0;
-    for (obj.symbols, addrs) |n, addr| {
-        if (!isFunction(obj, n, addr)) continue;
+    for (obj.symbols, addrs, 0..) |n, addr, i| {
+        if (!isFunction(obj, atoms, load, n, i, addr)) continue;
         nfuncs += 1;
         bytes += obj.symbolName(n).len;
     }
@@ -231,8 +353,8 @@ fn keep(gpa: std.mem.Allocator, obj: Object, addrs: []const usize, brought: []co
     errdefer gpa.free(owned);
     var at: usize = 0;
     var f: usize = 0;
-    for (obj.symbols, addrs) |n, addr| {
-        if (!isFunction(obj, n, addr)) continue;
+    for (obj.symbols, addrs, 0..) |n, addr, i| {
+        if (!isFunction(obj, atoms, load, n, i, addr)) continue;
         const name = obj.symbolName(n);
         @memcpy(names[at..][0..name.len], name);
         funcs[f] = .{ .name = names[at..][0..name.len], .addr = addr };
@@ -250,13 +372,16 @@ fn keep(gpa: std.mem.Allocator, obj: Object, addrs: []const usize, brought: []co
     return img;
 }
 
-fn isFunction(obj: Object, n: object.Nlist, addr: usize) bool {
+/// A function this image brought.
+fn isFunction(obj: Object, atoms: *const Atoms, load: []const bool, n: object.Nlist, i: usize, addr: usize) bool {
     if (addr == 0 or n.type() != .section or n.sect == 0 or n.sect > obj.sections.len) return false;
-    return obj.sections[n.sect - 1].kind() == .code;
+    if (obj.sections[n.sect - 1].kind() != .code) return false;
+    const a = atoms.of_sym[i];
+    return a != atoms_mod.none and load[a];
 }
 
 /// Where every symbol of the object is: in the new image, or in the program.
-fn resolve(arena: std.mem.Allocator, host: *const Host, obj: Object, earlier: []const *const Image, base: []const usize, addrs: []usize, brought: *std.ArrayList(u32), diag: *Diag) !void {
+fn resolve(arena: std.mem.Allocator, host: *const Host, obj: Object, earlier: []const *const Image, addrs: []usize, brought: *std.ArrayList(u32), diag: *Diag) !void {
     const unit_zone: host_mod.Zone = if (host.has_unit) .unit else .data;
     // Variables whose name several of the program's have, decided once the
     // unit's others say where its variables are.
@@ -279,7 +404,8 @@ fn resolve(arena: std.mem.Allocator, host: *const Host, obj: Object, earlier: []
                 const s = &obj.sections[n.sect - 1];
                 const k = s.kind();
                 const name = obj.symbolName(n);
-                const here = if (loaded(k)) base[n.sect - 1] + (n.value - s.addr) else 0;
+                // Code and constants are placed by atom (`link`).
+                if (k == .code or k == .constant) continue;
                 // A weak definition gives way to the program's own (`__mh_execute_header`).
                 if (n.desc & weak_definition != 0) {
                     if (host.exported(name)) |a| {
@@ -288,10 +414,7 @@ fn resolve(arena: std.mem.Allocator, host: *const Host, obj: Object, earlier: []
                     }
                 }
                 const tlv = k == .tlv and s.isTlvDescriptors();
-                if (!tlv and k != .data and k != .zero) {
-                    addr.* = here;
-                    continue;
-                }
+                if (!tlv and k != .data and k != .zero) continue;
                 const zone: host_mod.Zone = if (tlv) .tlv else unit_zone;
                 var count: u32 = 0;
                 var found: u32 = none;
@@ -314,8 +437,8 @@ fn resolve(arena: std.mem.Allocator, host: *const Host, obj: Object, earlier: []
                     addr.* = a;
                     diag.shared += 1;
                 } else if (!tlv) {
-                    // A variable the program has never had: this image's.
-                    addr.* = here;
+                    // A variable the program has never had: this image's,
+                    // placed with its atom.
                     try brought.append(arena, @intCast(i));
                 }
                 // A thread-local the program has never had stays nowhere:
@@ -353,10 +476,9 @@ fn resolve(arena: std.mem.Allocator, host: *const Host, obj: Object, earlier: []
     var kept: usize = 0;
     for (brought.items) |i| {
         const n = obj.symbols[i];
-        const here = addrs[i];
         const twin: ?usize = for (order.items) |j| {
             const m = obj.symbols[j];
-            if (j != i and m.sect == n.sect and m.value == n.value and addrs[j] != here and addrs[j] != 0) break addrs[j];
+            if (j != i and m.sect == n.sect and m.value == n.value and addrs[j] != 0) break addrs[j];
         } else null;
         if (twin) |a| {
             addrs[i] = a;

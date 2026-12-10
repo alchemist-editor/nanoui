@@ -13,20 +13,16 @@ const object = @import("object.zig");
 const fixup = @import("fixup.zig");
 const mem = @import("mem.zig");
 const Diag = @import("link.zig").Diag;
-const fresh = @import("fresh.zig");
+const atoms_mod = @import("atoms.zig");
 
-const Fresh = fresh.Fresh;
+const Atoms = atoms_mod.Atoms;
+const Atom = atoms_mod.Atom;
 
 const Object = object.Object;
 const Section = object.Section;
 
 pub const none = std.math.maxInt(u32);
 const weak_definition = 0x0080;
-
-/// Whether a section's bytes are placed in the image.
-pub fn loaded(k: Section.Kind) bool {
-    return k != .skip and k != .tlv;
-}
 
 /// What the relocations need besides their targets, counted before anything
 /// is placed.
@@ -40,16 +36,18 @@ pub const Plan = struct {
     stubs: u32 = 0,
     slots: u32 = 0,
 
-    pub fn init(arena: std.mem.Allocator, obj: Object) !Plan {
+    /// For the relocations of the atoms `load` marks.
+    pub fn init(arena: std.mem.Allocator, obj: Object, atoms: *const Atoms, load: []const bool) !Plan {
         const nsyms = obj.symbols.len;
         var p: Plan = .{ .stub_of = try arena.alloc(u32, nsyms), .slot_of = try arena.alloc(u32, nsyms) };
         @memset(p.stub_of, none);
         @memset(p.slot_of, none);
-        for (obj.sections) |*s| {
-            if (!loaded(s.kind())) continue;
+        for (atoms.list, load) |*a, wanted| {
+            if (!wanted) continue;
+            const s = &obj.sections[a.sect];
             var addend: i64 = 0;
-            for (0..s.nreloc) |i| {
-                const r = obj.reloc(s, i);
+            for (atoms.relocsOf(a)) |rel| {
+                const r = obj.reloc(s, rel.index);
                 if (r.kind == .addend) {
                     addend = r.addend();
                     continue;
@@ -65,7 +63,7 @@ pub const Plan = struct {
                         p.slot_of[r.symbol] = p.slots;
                         p.slots += 1;
                     },
-                    .page21 => if (outside(obj, obj.symbols[r.symbol])) {
+                    .page21 => if (outside(obj, atoms, load, r.symbol)) {
                         const entry = try p.far.getOrPut(arena, farKey(r.symbol, addend));
                         if (!entry.found_existing) {
                             entry.value_ptr.* = p.slots;
@@ -79,14 +77,16 @@ pub const Plan = struct {
         return p;
     }
 
-    /// Whether a symbol may turn out to be the program's own: a variable,
-    /// something the object does not define, a weak definition.
-    fn outside(obj: Object, n: object.Nlist) bool {
+    /// Whether a symbol may be somewhere other than this image: a variable,
+    /// what the object does not define, a weak definition, an atom not
+    /// loaded again (the program's, or an earlier image's).
+    fn outside(obj: Object, atoms: *const Atoms, load: []const bool, sym: u32) bool {
+        const n = obj.symbols[sym];
         if (n.type() != .section) return true;
         if (n.sect == 0 or n.sect > obj.sections.len or n.desc & weak_definition != 0) return true;
         return switch (obj.sections[n.sect - 1].kind()) {
-            .data, .zero, .tlv => true,
-            else => false,
+            .code, .constant => atoms.of_sym[sym] == none or !load[atoms.of_sym[sym]],
+            else => true,
         };
     }
 
@@ -97,8 +97,10 @@ pub const Plan = struct {
 
 pub const Relocator = struct {
     obj: Object,
-    /// Each section's address in the image, each symbol's address anywhere.
-    base: []const usize,
+    atoms: *const Atoms,
+    /// Each atom's address now: in the image, or where it was before.
+    atom_addr: []const usize,
+    /// Each symbol's address anywhere.
     addrs: []const usize,
     plan: *const Plan,
     text: []const u8,
@@ -106,8 +108,6 @@ pub const Relocator = struct {
     stubs: [2]usize,
     slots: usize,
     diag: *Diag,
-    /// The relocation tables of the object linked before this one.
-    history: ?*const fresh.History = null,
     /// The object holds earlier writes' relocations and they could not all
     /// be told from its own: one that does not fit its place, or cannot be
     /// applied, is taken for one of theirs and left out.
@@ -115,18 +115,17 @@ pub const Relocator = struct {
     missing: u32 = 0,
     first_missing: []const u8 = "",
 
-    pub fn section(c: *Relocator, s: *align(1) const Section, index: usize) !void {
-        const start = c.base[index];
-        // Zeros have no bytes in the file, and nothing in them to point anywhere.
-        if (s.nreloc == 0 or s.kind() == .zero) return;
+    /// Every reference in atom `ai`, which is at `atom_addr[ai]`.
+    pub fn atom(c: *Relocator, ai: u32) !void {
+        const a = &c.atoms.list[ai];
+        if (a.count == 0 or a.kind == .zero) return;
+        const s = &c.obj.sections[a.sect];
+        const start = c.atom_addr[ai] -% (a.start - s.addr);
         const original = c.obj.contents(s);
         var addend: i64 = 0;
         var minus: ?usize = null;
-        // Only this write's own: an object kept up to date lists those of
-        // every write before it too (`fresh.zig`).
-        var entries: Fresh = .init(c.obj, s, c.history);
-        while (entries.next()) |i| {
-            const r = c.obj.reloc(s, i);
+        for (c.atoms.relocsOf(a)) |rel| {
+            const r = c.obj.reloc(s, rel.index);
             if (r.kind == .addend) {
                 addend = r.addend();
                 continue;
@@ -135,16 +134,16 @@ pub const Relocator = struct {
             addend = 0;
             const subtrahend = minus;
             minus = null;
-            if (r.offset + (@as(u64, 1) << r.length) > s.size) {
+            if (r.offset + (@as(u64, 1) << r.length) > a.start - s.addr + a.size) {
                 if (c.lenient) continue;
-                return c.diag.fail("a relocation past the end of {s}", .{s.name()});
+                return c.diag.fail("a relocation past the end of {s}", .{c.atoms.name(c.obj, a)});
             }
             if (c.lenient and !fits(r, original[r.offset..])) {
                 c.diag.stale += 1;
                 continue;
             }
             const at = start + r.offset;
-            const target = c.targetOf(r) orelse {
+            const target = c.targetOf(a, rel, r) orelse {
                 if (c.lenient) {
                     c.diag.stale += 1;
                     continue;
@@ -163,7 +162,7 @@ pub const Relocator = struct {
                     continue;
                 }
                 const name = if (r.external) c.obj.symbolName(c.obj.symbols[r.symbol]) else "";
-                return c.diag.fail("{s} at {s}+0x{x} to {s}: {s}", .{ @tagName(r.kind), s.name(), r.offset, name, @errorName(e) });
+                return c.diag.fail("{s} at {s}+0x{x} to {s}: {s}", .{ @tagName(r.kind), c.atoms.name(c.obj, a), r.offset - (a.start - s.addr), name, @errorName(e) });
             };
         }
     }
@@ -181,18 +180,18 @@ pub const Relocator = struct {
         return was.len >= 4 and fixup.unpatched(site, std.mem.readInt(u32, was[0..4], .little));
     }
 
-    /// What a relocation refers to, or null when the program has no such symbol.
-    fn targetOf(c: *Relocator, r: object.Reloc) ?usize {
+    /// What a relocation refers to, or null when the program has no such
+    /// symbol. A place in a section is the address of what is there now.
+    fn targetOf(c: *Relocator, a: *const Atom, rel: atoms_mod.Rel, r: object.Reloc) ?usize {
         if (r.external) {
             if (r.symbol >= c.addrs.len) return null;
             const addr = c.addrs[r.symbol];
             return if (addr == 0) null else addr;
         }
-        // A place in a section: the section's new address stands for it, and
-        // `apply` adds how far the section moved to the address written there.
-        if (r.symbol == 0 or r.symbol > c.base.len or r.kind != .unsigned) return null;
-        const b = c.base[r.symbol - 1];
-        return if (b == 0) null else b;
+        if (r.kind != .unsigned) return null;
+        const t = c.atoms.target(c.obj, a, rel) orelse return null;
+        const base = c.atom_addr[t.atom];
+        return if (base == 0) null else base + t.delta;
     }
 
     /// `was` is the place as the object has it: what an address is added to
@@ -202,15 +201,14 @@ pub const Relocator = struct {
         switch (r.kind) {
             .unsigned => {
                 var value: u64 = sym;
-                // Not by symbol: what is there is an address in the object,
-                // and the section it is in has moved this far.
-                if (!r.external) value = sym -% c.obj.sections[r.symbol - 1].addr;
                 if (minus) |m| value -%= m;
+                // By symbol, what is there is added to its address; a place
+                // in a section is its address already.
                 if (r.length == 3) {
-                    const there = std.mem.readInt(u64, was[0..8], .little);
+                    const there = if (r.external) std.mem.readInt(u64, was[0..8], .little) else 0;
                     std.mem.writeInt(u64, p[0..8], value +% there, .little);
                 } else if (r.length == 2) {
-                    const there = std.mem.readInt(u32, was[0..4], .little);
+                    const there = if (r.external) std.mem.readInt(u32, was[0..4], .little) else 0;
                     std.mem.writeInt(u32, p[0..4], @truncate(value +% there), .little);
                 } else return error.UnsupportedLength;
             },
