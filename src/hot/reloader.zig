@@ -91,8 +91,9 @@ pub const Reloader = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const linked = r.linkChanges(arena, obj);
-        // Linked or not, the next object goes on from this one's tables.
-        r.history.remember(r.gpa, obj) catch {};
+        // Linked or not, the next object goes on from this one's tables:
+        // on pages of their own, as they are large and replaced every load.
+        r.history.remember(mem.far, obj) catch {};
         const done = try linked;
         errdefer done.placed.image.destroy();
         try r.images.append(r.gpa, done.placed.image);
@@ -119,7 +120,7 @@ pub const Reloader = struct {
         const bytes = readFile(path) orelse return;
         defer mem.far.free(bytes);
         r.last = atoms_mod.hashBytes(bytes);
-        if (object.Object.parse(bytes)) |obj| r.history.remember(r.gpa, obj) catch {} else |_| {}
+        if (object.Object.parse(bytes)) |obj| r.history.remember(mem.far, obj) catch {} else |_| {}
     }
 
     /// How many objects have been linked since the program started.
