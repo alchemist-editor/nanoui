@@ -30,3 +30,17 @@ pub fn label() []const u8 {
 pub fn only() usize {
     return @intFromPtr(&cube);
 }
+
+/// The same in every version: a reload that has the program's never loads it again.
+pub fn stable(x: u32) u32 {
+    return x + 1;
+}
+
+pub fn tag() []const u8 {
+    return "kept";
+}
+
+/// Changed in every version, with a constant that is not.
+pub fn both() [2][]const u8 {
+    return .{ "kept", "two" };
+}

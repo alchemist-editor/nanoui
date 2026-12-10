@@ -69,12 +69,47 @@ changes, `src/hot/link.zig` links the object into the process:
 - **What the object does not define is the program's**: nanoui's runtime,
   C libraries, system frameworks (`dlsym`).
 
-Nothing already loaded is overwritten or unmapped, so code that is running
-on any thread keeps running. Each window's `ui.View` is then pointed at the
-newest function of the same name as the one it was made from and drawn
-again; a view is built from its root on every frame, so everything it calls
-is the new code from that frame on. A window opened after a reload, by code
-from before it, starts on the newest code too.
+Nothing already loaded is unmapped, so code that is running on any thread
+keeps running. Each window's `ui.View` is then pointed at the newest
+function of the same name as the one it was made from and drawn again; a
+view is built from its root on every frame, so everything it calls is the
+new code from that frame on. A window opened after a reload, by code from
+before it, starts on the newest code too.
+
+### Only what changed
+
+The first reload loads all of the code the object has. Each one after it
+loads only what changed since (`src/hot/atoms.zig`, `src/hot/reloader.zig`):
+
+- **The object is cut into atoms**, each function and constant from its
+  symbol to the next, and each gets a fingerprint: its bytes, less the zeros
+  at its end, and every reference in it by what it refers to (a name, or for
+  an anonymous constant its own fingerprint), never by where that is.
+- **An atom whose fingerprint is what it was is not loaded again.** New
+  code refers to the copy already loaded.
+- **The copy of a function that changed is sent on to the new one**: its
+  first instruction becomes a branch to the new version, through a 16-byte
+  island beside it when that is further than a branch reaches. Code that
+  calls the old copy, and code running in it, goes on; the next call is the
+  new version's. So a function that only calls one that changed stays as
+  it is.
+- **A constant cannot be sent on**, so what refers to one that changed is
+  loaded again too.
+
+An object a compiler keeps up to date lists every earlier version of each
+function it rewrote, under the same name, before the newest; what the
+program reaches from its roots (its variables, what it exports, the last
+symbol of each name) is all that is looked at. Zig names anonymous
+constants and the instances of generic functions by numbers another
+compilation gives to something else, so those are known by their
+fingerprint rather than their name.
+
+The program itself is never used this way: it is a compilation of its own,
+and numbers Zig's errors its own way, so new code that called it could take
+one error for another. That is why the first reload loads everything. For
+the same reason an object whose errors are not numbered as the last one's
+(the table `@errorName` uses has changed, other than by growing: a restarted
+watch build, say) is loaded whole again, and nothing earlier is sent on to it.
 
 ### Where the code goes
 
@@ -127,25 +162,30 @@ from the object's bytes, never from memory already patched.
 
 ## What stays old
 
-A function pointer stored before the reload still calls the code it was
-taken from, which stays loaded and correct: a callback kept in the app's
-state, a thread's entry, an allocator's table. `nanoui.hot.remap(f)` gives
-the newest version of `f` for the ones worth following.
+A function pointer stored before the first reload still calls the program's
+code, which is never changed: a callback kept in the app's state, a thread's
+entry, an allocator's table. `nanoui.hot.remap(f)` gives the newest version
+of `f` for the ones worth following. One taken from code a reload brought
+follows later reloads by itself, as that copy is sent on.
 
 Constants are per load: a pointer to one taken before a reload points at the
 old copy, which stays valid.
 
 ## Cost
 
-A reload takes about as long as copying the code: 63 ms for the counter
-example. Alchemist's editor is 154 MB of code in a 388 MB object: 0.2 to
-0.3 s to link, and about a second from saving a file to the frame drawn by
-the new code, with a compiler that rebuilds the object incrementally.
+The first reload takes about as long as copying the code: 63 ms for the
+counter example. Alchemist's editor is 154 MB of code in a 388 MB object:
+0.2 to 0.3 s to link, and about a second from saving a file to the frame
+drawn by the new code, with a compiler that rebuilds the object
+incrementally.
 
-Each reload keeps the loads before it mapped, so a long session grows by the
-size of the app's code and constants per reload (about 190 MB for that
-editor, 1 MB for the counter). The new code has no unwind tables or debug
-information of its own: a stack trace through it shows addresses.
+Each reload keeps the loads before it mapped. The first is all of the app's
+code and constants (about 190 MB for that editor, 3.4 MB for the gallery);
+each after it is what changed: in the gallery, a changed label is three atoms
+and about 10 KB, where reloading all of it took 3.4 MB the first time and,
+as the compiler's object grows with every write, 20 MB by the seventh. The
+new code has no unwind tables or debug information of its own: a stack
+trace through it shows addresses.
 
 ## Tests
 
@@ -153,7 +193,10 @@ information of its own: a stack trace through it shows addresses.
 builds `src/hot/fixture/`: a program that links later versions of one of
 its own modules into itself and checks what each sees: the program's
 variables, a thread-local, a variable an edit added, constants, functions by
-name, a function an edit removed, and a version it has to refuse.
-`src/hot/object.zig`, `fixup.zig`, `fresh.zig` and `mem.zig` have unit tests
+name, a function an edit removed, and a version it has to refuse; and that
+the second load is only what changed, leaves an unchanged function and
+constant where the first put them, and sends the first one's copy of a
+changed function on to the new one.
+`src/hot/object.zig`, `atoms.zig`, `fixup.zig`, `fresh.zig` and `mem.zig` have unit tests
 of their own, and `src/hot.zig` one for a watch that starts before the
 object's folder exists.

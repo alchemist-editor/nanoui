@@ -59,12 +59,16 @@ pub fn unpatched(site: Site, insn: u32) bool {
 }
 
 /// `ldr x16, 8; br x16; .quad to`: anywhere, by the register calls may clobber.
+/// The address is written first and at once, so a stub already in use
+/// changes from one target to the other. `at` is 8-byte aligned.
 pub fn writeStub(at: [*]u8, to: usize) void {
-    std.mem.writeInt(u32, at[0..4], 0x58000050, .little);
-    std.mem.writeInt(u32, at[4..8], 0xd61f0200, .little);
-    std.mem.writeInt(u64, at[8..16], to, .little);
+    @atomicStore(u64, @as(*u64, @ptrCast(@alignCast(at + 8))), to, .release);
+    std.mem.writeInt(u32, at[0..4], stub_load, .little);
+    std.mem.writeInt(u32, at[4..8], stub_branch, .little);
 }
 
+const stub_load = 0x58000050;
+const stub_branch = 0xd61f0200;
 test "a branch's distance" {
     // bl +8
     try std.testing.expectEqual(@as(u32, 0x94000002), try branch(0x94000000, 0x1000, 0x1008));
@@ -92,6 +96,13 @@ test "an offset in a page" {
     try std.testing.expectEqual(@as(u32, 0x39448c00), try pageOffset(0x39400000, 0x7123));
     // ldr q0, [x0]: in 16s.
     try std.testing.expectEqual(@as(u32, 0x3dc04800), try pageOffset(0x3dc00000, 0x7120));
+}
+
+test "a stub's target" {
+    var stub: [2]u64 align(16) = .{ 0, 0 };
+    writeStub(@ptrCast(&stub), 0xdead0000);
+    try std.testing.expectEqual(@as(u64, 0xdead0000), stub[1]);
+    try std.testing.expectEqual(@as(u32, 0x58000050), @as(u32, @truncate(stub[0])));
 }
 
 test "an add made a load" {
