@@ -79,3 +79,41 @@ keyboard modality can hide it until the pointer resumes.
 Hints schedule a frame for the remaining delay rather than polling. Custom
 content is laid out outside the owner's normal flow. `Tester.hoverText`,
 `tooltipText`, and `tooltipRect` support offscreen interaction assertions.
+
+## Global shortcuts
+
+On macOS (Carbon `RegisterEventHotKey`) and Windows (`RegisterHotKey`), call
+`app.registerGlobalShortcut` on the app/main thread with a qualified
+`ui.Shortcut` and a callback. Use Command (macOS), Control, Alt, or Shift to
+qualify the key. The callback runs on the app/main thread even while the
+application's windows are unfocused. Hidden-mode apps (`--nanoui-hidden`)
+reject registration with `error.GlobalShortcutsUnavailable`; duplicate
+chords or system-reserved chords return `error.ShortcutUnavailable`.
+
+Keep the callback context alive until `app.unregisterGlobalShortcut` or
+until the app is destroyed (which automatically unregisters remaining chords),
+and retain an in-window route to the same action.
+
+Linux (GTK / Wayland portals), iOS, and Android do not expose a uniform
+window-independent global hotkey API and return
+`error.GlobalShortcutsUnsupported`.
+
+## Windows UI Automation
+
+Native NanoUI windows expose their accessible controls to Windows UI
+Automation on the window's UI thread (`UseComThreading | ServerSideProvider`):
+
+- **Controls & hierarchy:** Buttons and menu buttons (`Invoke`), text fields
+  and text areas (`Value`, `Text`, and `TextRange` with UTF-16 ranges, caret/selection
+  rectangles, and `IsPassword` value/text redaction), checkboxes and switches
+  (`Toggle`), sliders (`RangeValue`), progress indicators (`Value` and
+  determinate `RangeValue`), links (`Hyperlink`/`Invoke`), static text (`Text`),
+  and listboxes/options (`List` / `ListItem` parent-child navigation with
+  `Selection`, `SelectionItem`, `PositionInSet`, and `SizeOfSet`).
+- **Focus & selection events:** The provider raises
+  `UIA_AutomationFocusChangedEventId` on focus transitions and
+  `UIA_SelectionItem_ElementSelectedEventId` when a picker option changes.
+- **Lifetime:** Queued Invoke, Toggle, Select, SetValue, SetSelection, and
+  Range step actions are checked against the latest tree and rejected with
+  disabled or element-not-available statuses if the element is disabled,
+  removed, or its window has closed.

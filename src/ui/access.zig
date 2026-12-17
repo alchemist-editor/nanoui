@@ -12,14 +12,19 @@
 //! decoration out, `announce` speaks.
 const std = @import("std");
 const types = @import("types.zig");
+const utf8 = @import("utf8.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const Theme = @import("theme.zig").Theme;
+const document_mod = @import("access_document.zig");
+pub const Document = document_mod.Document;
+pub const Paragraph = document_mod.Paragraph;
+pub const document = document_mod.publish;
 
 /// `listbox` holds a picker's results and `option` is one of them. Like a
 /// `list`, a listbox does not swallow what is inside it (`holdsElements`): its
 /// options (and any headings among them) are published as its children.
-pub const Role = enum { button, tab, text_field, splitter, slider, checkbox, switch_toggle, radio_button, group, static_text, list, row, image, menu_button, popover, link, listbox, option };
+pub const Role = enum { button, tab, text_field, splitter, slider, checkbox, switch_toggle, radio_button, group, static_text, list, row, image, menu_button, popover, link, listbox, option, progress_indicator };
 
 pub const Item = struct {
     id: u64,
@@ -27,8 +32,13 @@ pub const Item = struct {
     role: Role,
     label: []const u8,
     value: []const u8 = "",
+    /// Whole percent for a determinate progress indicator. Null means indeterminate.
+    progress_percent: ?u8 = null,
     /// The control accepts a secret, even when it has no keyboard focus.
     password: bool = false,
+    /// Publish inline controls in the same container as a custom text field.
+    /// Describe the text on the field itself. Secure fields retain their entire subtree.
+    expose_controls: bool = false,
     selected: bool = false,
     enabled: bool = true,
     /// Takes AXIncrement / AXDecrement (`Context.adjustable`).
@@ -73,6 +83,8 @@ pub const Access = struct {
     announcement_len: usize = 0,
     /// The screen changed (`screenChanged`): VoiceOver starts again at its top.
     screen_changed: bool = false,
+    /// Documents custom editors published this frame (`document`).
+    documents: []const document_mod.Document = &.{},
 };
 
 /// The zoom text is drawn at: the view's, times Dynamic Type's.
@@ -116,7 +128,7 @@ pub fn textScaleOf(category: []const u8) f32 {
 /// Speaks `message` after this frame (VoiceOver's announcement): a stop
 /// starred, a bus arriving. The last one in a frame wins.
 pub fn announce(c: *Context, message: []const u8) void {
-    const n = @min(message.len, c.access.announcement.len);
+    const n = utf8.floorBoundary(message, c.access.announcement.len);
     @memcpy(c.access.announcement[0..n], message[0..n]);
     c.access.announcement_len = n;
 }
@@ -131,8 +143,11 @@ pub const Describe = struct {
     role: Role = .button,
     label: []const u8 = "",
     value: []const u8 = "",
+    /// Whole percent for a determinate progress indicator. Null means indeterminate.
+    progress_percent: ?u8 = null,
     /// The control accepts a secret, even when it has no keyboard focus.
     password: bool = false,
+    expose_controls: bool = false,
     hint: []const u8 = "",
     selected: bool = false,
     enabled: bool = true,
@@ -155,8 +170,11 @@ pub fn describe(c: *Context, index: u32, d: Describe) void {
     if (c.a11y_items.items.len == n) return;
     const it = &c.a11y_items.items[n];
     it.hint = if (d.hint.len > 0) (c.alloc().dupe(u8, d.hint) catch d.hint) else "";
+    it.password = d.password;
+    it.progress_percent = d.progress_percent;
     it.header = d.header;
     it.level = @min(d.level, 6);
+    it.expose_controls = d.expose_controls;
     it.controls = d.controls;
     it.position = d.position;
     it.set_size = d.set_size;
@@ -184,6 +202,8 @@ pub const Element = struct {
     role: Role,
     label: []const u8,
     value: []const u8 = "",
+    /// Whole percent for a determinate progress indicator. Null means indeterminate.
+    progress_percent: ?u8 = null,
     /// The control accepts a secret, even when it has no keyboard focus.
     password: bool = false,
     hint: []const u8 = "",
@@ -213,6 +233,16 @@ pub const Element = struct {
     set_size: u32 = 0,
 };
 
+/// Progress values are queried from the current element. Changing the
+/// percentage is not a layout change, but becoming determinate is.
+pub fn hashLayoutValue(h: *std.hash.Wyhash, element: Element) void {
+    if (element.role == .progress_indicator) {
+        h.update(&.{@intFromBool(element.progress_percent != null)});
+    } else {
+        h.update(element.value);
+    }
+}
+
 /// Text this size or larger, outside any element, is a heading; from
 /// `top_heading_size` on, a first-level one.
 pub const heading_size: f32 = 20;
@@ -223,7 +253,7 @@ pub const top_heading_size: f32 = 28;
 pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element)) !void {
     const nodes = c.nodes.items;
     if (nodes.len == 0) return;
-    const Flag = packed struct { claimed: bool = false, hidden: bool = false };
+    const Flag = packed struct { claimed: bool = false, hidden: bool = false, editor_content: bool = false };
     const flags = try arena.alloc(Flag, nodes.len);
     const clips = try arena.alloc(types.Rect, nodes.len);
     // The published container (`holdsElements`) each box is inside, 0 when none.
@@ -265,7 +295,13 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             // A container (a list, a listbox) holds its rows, tabs and options
             // as elements of their own.
             const holds = holdsElements(it.role);
-            if (!holds) f.claimed = true;
+            if (it.role == .text_field and it.expose_controls and !it.password) {
+                f.editor_content = true;
+            } else if (holds) {
+                f.editor_content = false;
+            } else {
+                f.claimed = true;
+            }
             const place: u32 = if (it.role != .option) 0 else if (options.getPtr(container)) |count| place: {
                 count.* += 1;
                 break :place count.*;
@@ -276,7 +312,7 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             // before it on the same line name it.
             var label = if (it.label.len > 0) it.label else if (it.role == .text_field or holds) "" else try textOf(c, arena, @intCast(i));
             if (label.len == 0) label = takeCaption(out, vis);
-            try out.append(arena, .{ .id = it.id, .role = it.role, .label = label, .value = it.value, .password = it.password, .hint = it.hint, .rect = vis, .selected = it.selected, .enabled = it.enabled, .adjustable = it.adjustable, .header = it.header, .level = it.level, .container = container, .controls = it.controls, .position = if (it.position > 0) it.position else place, .set_size = it.set_size });
+            try out.append(arena, .{ .id = it.id, .role = it.role, .label = label, .value = it.value, .progress_percent = it.progress_percent, .password = it.password, .hint = it.hint, .rect = vis, .selected = it.selected, .enabled = it.enabled, .adjustable = it.adjustable, .header = it.header, .level = it.level, .container = container, .controls = it.controls, .position = if (it.position > 0) it.position else place, .set_size = it.set_size });
             // Only a published container is named: the rows of one clipped out
             // of view stand alone (or in the container around it).
             if (holds) containers[i] = it.id;
@@ -291,12 +327,14 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             try out.append(arena, .{ .id = n.id, .role = .button, .label = label, .rect = vis, .container = container, .implied = true });
             continue;
         }
+        if (f.editor_content) continue;
         switch (n.content) {
             .text => |t| {
-                if (vis.w <= 0 or vis.h <= 0 or std.mem.trim(u8, t.str, " \t\n").len == 0) continue;
+                // Heard whole, though it may be drawn cut to fit.
+                if (vis.w <= 0 or vis.h <= 0 or std.mem.trim(u8, t.says(), " \t\n").len == 0) continue;
                 const header = t.style.size >= heading_size;
                 const level: u8 = if (!header) 0 else if (t.style.size >= top_heading_size) 1 else 2;
-                try out.append(arena, .{ .id = n.id, .role = .static_text, .label = t.str, .rect = vis, .header = header, .level = level, .container = container, .implied = true });
+                try out.append(arena, .{ .id = n.id, .role = .static_text, .label = t.says(), .rect = vis, .header = header, .level = level, .container = container, .implied = true });
             },
             else => {},
         }
@@ -349,8 +387,9 @@ fn holdsControls(c: *Context, items: []const ?u32, i: u32) bool {
     return false;
 }
 
-/// The text inside box `i`, its pieces joined with ", "; an icon's name
-/// in words when there is no text ("Back" for a chevron.left).
+/// The text inside box `i`, its pieces whole (though drawn cut) and joined
+/// with ", "; an icon's name in words when there is no text ("Back" for a
+/// chevron.left).
 pub fn textOf(c: *Context, arena: std.mem.Allocator, i: u32) ![]const u8 {
     var buf: std.ArrayList(u8) = .empty;
     var icon: []const u8 = "";
@@ -364,7 +403,7 @@ fn collectText(c: *Context, arena: std.mem.Allocator, i: u32, buf: *std.ArrayLis
     if (n.style.opacity <= 0.01) return;
     switch (n.content) {
         .text => |t| {
-            const s = std.mem.trim(u8, t.str, " \t\n");
+            const s = std.mem.trim(u8, t.says(), " \t\n");
             if (s.len > 0) {
                 if (buf.items.len > 0) try buf.appendSlice(arena, ", ");
                 try buf.appendSlice(arena, s);

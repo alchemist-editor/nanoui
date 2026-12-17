@@ -24,11 +24,15 @@ pub const PageDropPhase = window_types.PageDropPhase;
 pub const PageDropOffer = window_types.PageDropOffer;
 pub const PageDropEvent = window_types.PageDropEvent;
 pub const PageFileDrop = window_types.PageFileDrop;
+pub const PageFileDrag = window_types.PageFileDrag;
 pub const PageDownloadRequest = window_types.PageDownloadRequest;
 pub const PageDownloadStatus = window_types.PageDownloadStatus;
 pub const PageDownloadResult = window_types.PageDownloadResult;
 pub const PageDownloadDestination = window_types.PageDownloadDestination;
 pub const PageDownload = window_types.PageDownload;
+pub const PageNavigationDecision = window_types.PageNavigationDecision;
+pub const PageNavigationRequest = window_types.PageNavigationRequest;
+pub const PageNavigationPolicy = window_types.PageNavigationPolicy;
 pub const Content = window_types.Content;
 pub const TitleBar = window_types.TitleBar;
 pub const Callback = window_types.Callback(Window);
@@ -43,6 +47,9 @@ pub fn controllerClass() objc.Class {
 }
 
 pub const Window = struct {
+    pub const Timer = @import("../apple_window_timer.zig").Timer;
+    pub const after = @import("../apple_window_timer.zig").after;
+
     app: *App,
     /// Made once UIKit runs (`realize`): before, the window is its options.
     controller: ?objc.Object = null,
@@ -54,6 +61,7 @@ pub const Window = struct {
     page: ?*Page = null,
     page_host: ?objc.Object = null,
     pending_req: page_request.PendingState = .{},
+    scoped_document: ?*@import("document_read.zig").Request = null,
     theme: ?ui.Theme = null,
     full_bleed: bool = false,
     /// In a scene of its own on an iPad, beside the app's stack (`scenes.zig`).
@@ -71,6 +79,7 @@ pub const Window = struct {
     /// On screen: the root of the UIWindow, or presented over it.
     shown: bool = false,
     closed: bool = false,
+    text_share: ?*@import("share_text.zig").Request = null,
     title: [256:0]u8 = @splat(0),
 
     pub fn create(app: *App, options: Options) !*Window {
@@ -151,6 +160,17 @@ pub const Window = struct {
         }
     }
 
+    /// iOS has no prepared-file drag session; capture always returns null.
+    pub fn pageFileDragGesture(_: *const Window) ?window_types.PageFileDrag.Gesture {
+        return null;
+    }
+
+    /// iOS pages cannot start an AppKit-style file drag (`UIDragInteraction`
+    /// file promises are a follow-up, as inbound drops are).
+    pub fn startPageFileDrag(_: *Window, _: window_types.PageFileDrag) !void {
+        return error.FileDragUnsupported;
+    }
+
     /// Starts an explicit GET navigation with optional per-request headers.
     /// Queued if called before UIKit creates the underlying page view.
     pub fn loadPageRequest(self: *Window, req: PageRequest) page_request.Error!void {
@@ -201,12 +221,15 @@ pub const Window = struct {
         // Closed before the screen changes: a frame UIKit runs meanwhile
         // (of the window under it, showing again) may close it too.
         self.closed = true;
+        @import("../apple_window_timer.zig").close(self);
+        const share_completion = @import("share_text.zig").ownerClosed(self);
         self.wanted = false;
         scenes.closeOwn(self);
         for (self.app.pending_scenes.items, 0..) |w, i| if (w == self) {
             _ = self.app.pending_scenes.orderedRemove(i);
             break;
         };
+        if (self.scoped_document) |request| request.closeOwner();
         self.app.arrange();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.surface) |s| s.destroy();
@@ -224,6 +247,7 @@ pub const Window = struct {
         app.removeWindow(self);
         app.gpa.destroy(self);
         app.refocus();
+        if (share_completion) |completion| completion.call();
     }
 
     /// On screen, over the windows shown before it (or as the screen's own,
@@ -246,6 +270,12 @@ pub const Window = struct {
     pub fn minimize(_: *Window) void {}
     pub fn zoom(_: *Window) void {}
 
+    /// Whether the window is maximised. A phone's window is the screen: it is never a maximised window, and
+    /// `zoom` does nothing there either.
+    pub fn isMaximized(_: *Window) bool {
+        return false;
+    }
+
     pub fn frame(self: *Window) Frame {
         if (self.surface) |s| return .{ .x = 0, .y = 0, .width = s.size.w, .height = s.size.h };
         return .{ .x = 0, .y = 0, .width = self.width, .height = self.height };
@@ -261,9 +291,17 @@ pub const Window = struct {
     pub fn setPosition(_: *Window, _: f64, _: f64) void {}
     pub fn center(_: *Window) void {}
     pub fn setMinSize(_: *Window, _: f64, _: f64) void {}
+    /// Every pixel is drawn here (`Options.render_scale` is the Mac's).
+    pub fn setRenderScale(_: *Window, _: f32) void {}
+    pub fn renderScale(_: *Window) f32 {
+        return 1;
+    }
     pub fn setResizable(_: *Window, _: bool) void {}
     pub fn setAlwaysOnTop(_: *Window, _: bool) void {}
     pub fn setOpacity(_: *Window, _: f64) void {}
+    /// No system material on a phone; accepted so a shared window
+    /// description compiles (`Options.backdrop`).
+    pub fn setBackdrop(_: *Window, _: @import("../window_types.zig").Backdrop, _: @import("../window_types.zig").BackdropTint) void {}
 
     /// The window is the screen.
     pub fn monitorSize(self: *Window) [2]f64 {

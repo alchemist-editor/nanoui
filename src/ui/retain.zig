@@ -13,6 +13,8 @@ const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const none = ctx_mod.none;
 
+const Theme = @import("theme.zig").Theme;
+
 pub const skirt: f32 = 384;
 
 pub const ScrollOffset = struct {
@@ -36,6 +38,7 @@ pub const State = struct {
     scroll_scene: std.ArrayList(gpu.Instance) = .empty,
     scroll_offsets: std.ArrayList(ScrollOffset) = .empty,
     scroll_scene_ok: bool = false,
+    host_theme: Theme = .light,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.scroll_scene.deinit(gpa);
@@ -43,13 +46,14 @@ pub const State = struct {
     }
 };
 
-pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance)) void {
+pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance), theme: Theme) void {
     const rs = &c.retain;
     rs.scroll_scene_ok = false;
     rs.scroll_offsets.clearRetainingCapacity();
     // A loader's later tick (`frame_in`) is not a scene change. Treating it
     // as one rebuilds the window on every wheel event.
-    if (rs.virtual_list or c.animating or c.changed) return;
+    // A picture left out (no room in the atlas) would show missing when shifted in.
+    if (rs.virtual_list or c.animating or c.changed or c.text.images.skipped) return;
     if (cannotRetain(c, 0)) return;
     rs.scroll_scene.clearRetainingCapacity();
     rs.scroll_scene.appendSlice(c.gpa, instances.items) catch return;
@@ -65,18 +69,23 @@ pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance)) void {
             .view = n.rect,
         }) catch return;
     }
+    rs.host_theme = theme;
     rs.scroll_scene_ok = true;
 }
 
 /// Shifts the stored scene when this event only scrolled. False means the
 /// caller builds the frame as usual.
-pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32) bool {
+pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32, theme: Theme) bool {
     const rs = &c.retain;
     defer rs.scroll_delta = false;
     if (!rs.scroll_delta or !rs.scroll_scene_ok or rs.scroll_scene.items.len == 0) return false;
+    if (!std.meta.eql(rs.host_theme, theme)) return false;
     if (c.size.w != size.w or c.size.h != size.h or c.scale != scale) return false;
     const quiet = c.input.pressed or c.input.released or c.input.pointer_cancelled or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0;
-    if (quiet or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;
+    if (quiet or c.input.a11y_press != 0 or c.input.a11y_step != null or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;
+    // A reader's request is the view's to answer, and a published document's
+    // rectangles are the view's too: shifting the scene would leave them behind.
+    if (c.input.a11y_select != null or c.input.a11y_reveal != null or c.access.documents.len > 0) return false;
     const moved = changedOffset(c) orelse return false;
     // Past the end, or past the pre-shaped skirt, build a fresh frame.
     if (@abs(moved.next - moved.base) > skirt) return false;
@@ -232,9 +241,7 @@ fn maxOffset(c: *Context, id: u64, view: types.Rect) f32 {
     const index = scrollIndex(c, id) orelse return 0;
     const n = c.node(index);
     if (n.first_child == none) return 0;
-    const first = c.node(n.first_child).rect;
-    const last = c.node(n.last_child).rect;
-    const content_h = last.y + last.h - first.y + n.style.padding.vertical();
+    const content_h = @import("scroll.zig").verticalContentHeight(c, n.*);
     return @max(0, content_h - view.h);
 }
 
@@ -271,4 +278,33 @@ test "retained scroll shifts instances and right-aligned hits without rebuilding
     const row6_y = t.findText("Item 6").?.y;
     t.click(235, row6_y + 4);
     try testing.expectEqual(@as(?usize, 6), p.clicked);
+}
+
+test "accessibility action during scroll rebuilds instead of retaining" {
+    const testing = std.testing;
+    const ui = @import("ui.zig");
+    const Page = struct {
+        target_id: u64 = 0,
+        clicked: bool = false,
+        fn view(p: *@This(), c: *ui.Context) void {
+            ui.scroll(c, .{ .width = .fill, .height = .fill, .gap = 4 });
+            defer ui.end(c);
+            for (0..30) |i| {
+                ui.keyInt(c, i);
+                const btn = ui.button(c, "Go", .{});
+                if (i == 0) p.target_id = btn.id;
+                if (btn.clicked and i == 0) p.clicked = true;
+            }
+        }
+    };
+    var p: Page = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&p, Page.view), .{ .width = 240, .height = 160 });
+    defer t.deinit();
+    t.ctx.input.mouse = .{ .x = 100, .y = 80 };
+    try testing.expect(t.ctx.applyScroll(-28));
+    t.ctx.a11yPress(p.target_id);
+    t.frame();
+    try testing.expect(!t.ctx.stats.retained);
+    try testing.expect(p.clicked);
 }

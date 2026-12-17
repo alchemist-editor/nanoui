@@ -2,6 +2,8 @@
 //! a page's or a native view's content, and the files pages are served.
 const ui = @import("ui/ui.zig");
 
+pub const PageIpcPolicy = @import("page_ipc.zig").PageIpcPolicy;
+
 /// A file served to pages at `nanoui://localhost<path>`.
 pub const Asset = struct {
     path: []const u8,
@@ -86,9 +88,42 @@ pub const PageOptions = struct {
     /// Opt-in host file-drop callbacks over webview content (`null` preserves
     /// default browser drag/drop behavior).
     file_drop: ?PageFileDrop = null,
+    /// Track native gestures for app-initiated outbound file drags (macOS,
+    /// Windows, Linux). iOS and Android have no prepared-file drag session.
+    file_drag: bool = false,
     /// Opt-in download policy and destination callbacks for eligible page
-    /// downloads on WKWebView (`null` preserves default navigation behavior).
+    /// downloads on WKWebView, WebKitGTK, and WebView2 (`null` preserves the engine's
+    /// default behavior). On WebKitGTK `should_download` is asked once the
+    /// response is in (`is_main_frame` is false only for a subframe's
+    /// attachment there: see docs/linux-pages.md), and a runtime
+    /// without the download APIs does not load the page.
     download: ?PageDownload = null,
+    /// Opt-in composed navigation policy callback consulted on navigations,
+    /// redirects, subframes, and new-window actions across WKWebView, WebView2,
+    /// and WebKitGTK while keeping NanoUI's scoped headers and downloads intact.
+    navigation_policy: ?PageNavigationPolicy = null,
+    /// Opt-in policy on which documents may call bound services: listed
+    /// origins only, and the main frame only. Without one every call that
+    /// reaches the app is served; WebView2 passes on a subframe's only with
+    /// one. A refused subframe cannot act on the window either.
+    ipc_policy: ?PageIpcPolicy = null,
+};
+
+/// Host navigation decision returned from `PageNavigationPolicy.decide`.
+pub const PageNavigationDecision = enum { allow, cancel };
+
+/// Metadata describing a web page navigation or new-window request.
+pub const PageNavigationRequest = struct {
+    url: []const u8,
+    is_main_frame: bool = true,
+    is_redirect: bool = false,
+    is_new_window: bool = false,
+};
+
+/// Opt-in composed navigation policy callback for `PageOptions.navigation_policy`.
+pub const PageNavigationPolicy = struct {
+    ctx: ?*anyopaque = null,
+    decide: *const fn (ctx: ?*anyopaque, request: PageNavigationRequest) PageNavigationDecision,
 };
 
 /// Metadata describing an eligible download from a web page.
@@ -97,6 +132,7 @@ pub const PageDownloadRequest = struct {
     suggested_filename: []const u8 = "",
     mime_type: []const u8 = "",
     expected_bytes: i64 = -1,
+    /// True when the engine identifies a main-frame download.
     is_main_frame: bool = true,
 };
 
@@ -114,8 +150,8 @@ pub const PageDownloadResult = struct {
 };
 
 /// Asynchronous destination handle passed to `PageDownload.decide_destination`.
-/// Call `choose(path)` to save to `path` (replacing any existing file at that
-/// path) or `cancel()` to decline the download. Calling either after the
+/// Call `choose(path)` to save to `path`. An existing file is replaced only
+/// when the download finishes successfully. Call `cancel()` to decline. Calling either after the
 /// download has already settled (including on window close) is a safe no-op.
 pub const PageDownloadDestination = struct {
     id: u64 = 0,
@@ -134,13 +170,14 @@ pub const PageDownloadDestination = struct {
 pub const PageDownload = struct {
     ctx: ?*anyopaque = null,
     /// Optional policy filter called when the webview detects an eligible
-    /// download. Returning `false` cancels it (`null` allows all eligible).
+    /// download. Returning `false` cancels it before `decide_destination` and
+    /// without calling `on_complete` (`null` allows all eligible).
     should_download: ?*const fn (ctx: ?*anyopaque, request: PageDownloadRequest) bool = null,
     /// Required destination chooser. Invoke `dest.choose(path)` or
     /// `dest.cancel()` synchronously or asynchronously on the main thread.
     decide_destination: *const fn (ctx: ?*anyopaque, request: PageDownloadRequest, dest: *PageDownloadDestination) void,
     /// Optional completion callback invoked once on the main thread for every
-    /// accepted or cancelled download, including cancellation when the window closes.
+    /// accepted download, including cancellation when the window closes.
     on_complete: ?*const fn (ctx: ?*anyopaque, result: PageDownloadResult) void = null,
 };
 
@@ -175,6 +212,24 @@ pub const PageFileDrop = struct {
     on_cancel: ?*const fn (ctx: ?*anyopaque) void = null,
 };
 
+/// A copy-only offer of prepared files. One pending offer per page.
+pub const PageFileDrag = struct {
+    /// 1 to 64 absolute UTF-8 paths. The array and strings are borrowed for
+    /// the start call. Keep the file bytes around after the drag ends.
+    paths: []const []const u8,
+    /// Capture from the initiating page press before any deferred work.
+    gesture: Gesture,
+    token: u64,
+    ctx: ?*anyopaque = null,
+    on_end: End,
+
+    pub const Gesture = enum(u64) { _ };
+    pub const Result = enum { copied, cancelled };
+    /// Called once on the UI thread for a started drag while its page lives.
+    /// "copied" means accepted by the receiver, which may read the files later.
+    pub const End = *const fn (ctx: ?*anyopaque, token: u64, result: Result) void;
+};
+
 /// One entry of `PageOptions.pages`.
 pub const PageEntry = struct {
     title: []const u8,
@@ -188,13 +243,72 @@ pub const Content = union(enum) {
 };
 
 pub const TitleBar = enum {
+    /// The system's title bar and window buttons.
     default,
-    /// Content under a transparent title bar; the traffic lights stay.
+    /// Content reaches the top of the window, under its buttons. macOS
+    /// keeps its traffic lights, GTK places its buttons where the desktop
+    /// wants them, and on Windows nanoui draws them. See `hide_caption_buttons`.
     hidden,
     /// No frame at all: a panel with rounded corners and a shadow, above
     /// other windows, that takes keys without bringing its app forward and
     /// hides when it loses them (a menu bar extra's popover). macOS.
     popover,
+};
+
+/// A material the system draws behind the window's client area, as Windows
+/// 11's Settings does. Only Windows draws these; the field is accepted
+/// everywhere and does nothing elsewhere, so a shared window description
+/// compiles on every platform.
+///
+/// What each is, as Windows names them:
+///
+/// - `mica`: the desktop wallpaper, blurred and tinted by the theme. The
+///   default look of a Windows 11 window, and the cheapest — the system
+///   redraws it only when the wallpaper or the theme changes.
+/// - `acrylic`: what is *behind* the window, blurred and tinted, updated as
+///   that content moves. Translucent and the most expensive: it samples the
+///   desktop under the window on every frame.
+/// - `mica_alt`: Mica with the wallpaper's hue over the whole surface
+///   instead of only the title bar — Windows 11's "Tabbed" backdrop, for a
+///   window whose top band is its own tab strip.
+/// - `tabbed`: Windows 11's name for the same thing as `mica_alt`; both are
+///   `DWMWA_SYSTEMBACKDROP_TYPE = 4`, and either name may be used.
+pub const Backdrop = enum {
+    none,
+    mica,
+    acrylic,
+    mica_alt,
+    tabbed,
+
+    /// This backdrop's value for Windows' own `DWMWA_SYSTEMBACKDROP_TYPE`,
+    /// or null for `none`.
+    pub fn dwmSystemBackdropType(b: Backdrop) ?u32 {
+        return switch (b) {
+            .none => null,
+            .mica => 2, // DWMSBT_MAINWINDOW
+            .acrylic => 3, // DWMSBT_TRANSIENTWINDOW
+            .mica_alt, .tabbed => 4, // DWMSBT_TABBEDWINDOW
+        };
+    }
+
+    /// Whether the system draws a material at all.
+    pub fn isMaterial(b: Backdrop) bool {
+        return b != .none;
+    }
+};
+
+/// What a backdrop lets through of the window's own background. Windows 11's
+/// `DWMWA_SYSTEMBACKDROP_TYPE` has no tint of its own — the material takes its
+/// colour from the theme and the wallpaper, and there is no API to change that
+/// from a Win32 app (the WinUI `MicaController`'s `TintColor` needs the Windows
+/// App SDK). So the adjustable part is the view's own layer: how much of its
+/// background covers the material.
+pub const BackdropTint = struct {
+    /// How much of the window's own background shows over the material: 0
+    /// lets the material through everywhere, 1 draws the view's background
+    /// as it would without one. Between the two the view's background is
+    /// drawn at this alpha, so a card can sit on Mica without hiding it.
+    opacity: f32 = 0,
 };
 
 pub fn Callback(comptime Window: type) type {
@@ -292,13 +406,19 @@ pub fn Options(comptime Window: type) type {
         min_height: f64 = 150,
         resizable: bool = true,
         title_bar: TitleBar = .default,
+        /// Whether to leave the buttons off a title bar the app draws
+        /// (`title_bar = .hidden`). The frame and resize edges stay. The app
+        /// can draw its own buttons with `kit.captionButtons` or have none.
+        /// An app that draws its own must set this, or it shows two sets;
+        /// one that doesn't keeps clear of `ui.Context.title_bar_insets`.
+        hide_caption_buttons: bool = false,
         /// With `title_bar = .hidden`, macOS: where the close button's center
         /// goes, from the window's top left, the title bar grown to twice
         /// `y` to hold it; the other two follow at AppKit's spacing. Native
         /// views also center the lights automatically in `ui.Context.title_bar_height`
         /// (or place them explicitly with `ui.Context.traffic_lights`). When
         /// both are left default, AppKit keeps its standard placement; other
-        /// systems have none to move.
+        /// systems have none to move. Ignored with `hide_caption_buttons`.
         traffic_lights: ?ui.Point = null,
         /// Whether the window has a title bar and a resizable frame at all.
         /// `false` is a borderless window: no title bar, no border and no
@@ -322,6 +442,37 @@ pub fn Options(comptime Window: type) type {
         /// At 0 the window is invisible, which is a way to fade one out
         /// (`setOpacity`) but not a way to hide it — use `show`/`hide`.
         opacity: f64 = 1,
+        /// A material the system draws behind the client area (Windows 11's
+        /// Mica, Acrylic and Tabbed backdrops). `.none` is an ordinary opaque
+        /// window. Only Windows draws one; elsewhere this changes nothing,
+        /// and the window stays opaque.
+        ///
+        /// A material needs the client area to be transparent, so the system
+        /// can draw through it: the window then presents with premultiplied
+        /// alpha rather than as an opaque frame. That is the same thing
+        /// `transparent` asks for, but reached differently — a backdrop window
+        /// keeps its decorations, where `transparent` needs them off.
+        /// `backdrop_tint` then says how much of the view's own background
+        /// shows over it.
+        backdrop: Backdrop = .none,
+        /// How the backdrop is tinted; ignored without one.
+        backdrop_tint: BackdropTint = .{},
+        /// Present through DirectComposition from the start, whether or not a
+        /// material is set yet.
+        ///
+        /// A window's presentation cannot change after creation, so a window
+        /// made `.none` can never show a material it is given later — the DWM
+        /// has already allocated its redirection surface. Setting this makes
+        /// the window composition-ready up front, which is what a control panel
+        /// that switches materials at runtime needs.
+        ///
+        /// Costs a window its redirection surface: GDI cannot draw into it, so
+        /// the window depends on DirectComposition for its whole life. On a
+        /// session where that cannot be made — some RDP sessions, some VMs —
+        /// the window is empty and the log says so once. Ignored when
+        /// `transparent` is set: a transparent window presents through
+        /// `UpdateLayeredWindow` and cannot be a composition one as well.
+        composition_ready: bool = false,
         /// No background: only what the view draws shows, antialiased
         /// against what is behind the window (a launcher's rounded panel,
         /// with nothing square behind its corners). For a borderless window
@@ -338,6 +489,14 @@ pub fn Options(comptime Window: type) type {
         /// menu. For a sidebar or a utility window that belongs to another
         /// application.
         skip_taskbar: bool = false,
+        /// Native UI, macOS: the drawable's share of the display's pixels,
+        /// each way, from 0.25 to 1. Below 1 the view is drawn with fewer
+        /// pixels and the system scales it up as it shows it: less for the
+        /// GPU to fill on a large or high-density display, at the cost of
+        /// sharpness. A window that is full screen and opaque is scaled by
+        /// the display itself. `Window.setRenderScale` changes it later;
+        /// other systems draw every pixel.
+        render_scale: f32 = 1,
         /// Native UI's colors, fixed; the system's light or dark when null.
         theme: ?ui.Theme = null,
         /// Where the window opens, in screen points from the primary screen's

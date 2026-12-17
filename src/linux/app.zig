@@ -4,6 +4,7 @@
 //! window: which GTK depends on whether it shows a page (`webkit.zig`).
 const std = @import("std");
 
+const appearance = @import("appearance.zig");
 const dev = @import("../dev.zig");
 const gtk = @import("gtk.zig");
 const ipc = @import("../ipc.zig").ipc(window_mod.Window, App);
@@ -32,6 +33,9 @@ pub const Options = struct {
     on_terminate: ?*const fn (ctx: ?*anyopaque) void = null,
     on_continue_activity: ?*const fn (ctx: ?*anyopaque, url: []const u8) void = null,
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
+    /// A `.settings` item of the menu (`setMenu`) calls it when its
+    /// accelerator is pressed; on the Mac it is the app menu's Settings….
+    on_settings: ?*const fn (ctx: ?*anyopaque) void = null,
 };
 
 /// GTK 4's main loop, while it runs.
@@ -42,6 +46,7 @@ pub const App = struct {
     io: std.Io,
     options: Options,
     windows: std.ArrayList(*Window) = .empty,
+    chrome: appearance.Chrome = .{},
     main_menu: ?*menu_mod.Menu = null,
     /// Icons published on the session bus (`newTray`), destroyed with the app.
     trays: std.ArrayList(*tray_mod.Tray) = .empty,
@@ -159,6 +164,7 @@ pub const App = struct {
         self.services.deinit(self.gpa);
         self.events.deinit(self.gpa);
         if (self.client_js) |js| self.gpa.free(js);
+        @import("page_download.zig").sweepOrphans();
         if (self.web_session) |s| gtk.api.g_object_unref(s);
         if (self.web_context) |c| gtk.api.g_object_unref(c);
         self.gpa.destroy(self);
@@ -249,6 +255,7 @@ pub const App = struct {
         const w = try Window.create(self, options);
         errdefer w.close();
         try self.windows.append(self.gpa, w);
+        self.updateChrome();
         return w;
     }
 
@@ -257,7 +264,22 @@ pub const App = struct {
             _ = self.windows.orderedRemove(i);
             break;
         };
+        self.updateChrome();
         if (self.windows.items.len == 0 and self.options.quit_on_last_window_closed and self.running) self.quit();
+    }
+
+    /// Vote for shared GTK chrome only when all our windows agree.
+    pub fn updateChrome(self: *App) void {
+        const present = self.windows.items.len > 0;
+        var common: ?bool = null;
+        for (self.windows.items) |window| {
+            if (window.gtkwindow == null) return self.chrome.update(present, null);
+            const chosen = if (window.surface) |surface| surface.theme_chosen else null;
+            const theme = window.theme orelse chosen orelse return self.chrome.update(present, null);
+            if (common) |dark| if (dark != theme.dark) return self.chrome.update(present, null);
+            common = theme.dark;
+        }
+        self.chrome.update(present, common);
     }
 
     pub fn run(self: *App) !void {
@@ -398,11 +420,28 @@ pub const App = struct {
                 if (self.windows.items.len > 0) self.windows.items[0].close();
                 return true;
             },
+            // The app's settings, unless the item has a click of its own.
+            .settings => if (it.click == null) {
+                const f = self.options.on_settings orelse return false;
+                f(self.options.ctx);
+                return true;
+            },
             // Text editing goes to the focused field.
             .copy, .cut, .paste, .select_all, .undo, .redo, .delete => return false,
             else => {},
         };
         menu_mod.Menu.activate(it);
         return true;
+    }
+
+    pub const GlobalShortcut = @import("../global_shortcuts_stub.zig").Registration;
+    pub const GlobalShortcutCallback = @import("../global_shortcuts_stub.zig").Callback;
+
+    pub fn registerGlobalShortcut(_: *App, shortcut: ui.Shortcut, callback: GlobalShortcutCallback) !GlobalShortcut {
+        return @import("../global_shortcuts_stub.zig").registerUnsupported(shortcut, callback);
+    }
+
+    pub fn unregisterGlobalShortcut(_: *App, registration: GlobalShortcut) !void {
+        return @import("../global_shortcuts_stub.zig").unregisterUnsupported(registration);
     }
 };

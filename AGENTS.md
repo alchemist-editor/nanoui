@@ -71,6 +71,7 @@ lib fixed (`tools/ios/zig-lib.sh`), Android the Android SDK and NDK.
 src/nanoui.zig        the public API
 src/objc.zig          Objective-C runtime, runtime classes, blocks, libdispatch
 src/app.zig           lifecycle, activation (regular, or accessory: a menu bar app), menu bar, trays, services, client generation
+src/app_launch.zig    AppKit's launch, finished once: by App.run, or first by a dialog shown before it
 src/dev.zig           --nanoui-* flags: generate, snapshot, script, eval, hidden, hot
 src/hot.zig           hot reloading (macOS arm64): watches the app's object, re-points views (docs/hot-reload.md)
 src/hot/              its linker: Mach-O objects (object), the program's symbols (host), memory near
@@ -115,7 +116,8 @@ src/ui/shader.metal   rounded rects, borders, glyphs, Gaussian shadows
 src/ui/glass.zig      Liquid Glass: the material, backdrop and optics (CPU too)
 src/ui/glass.metal    the glass's backdrop kernels and fragment function
 src/ui/metal_glass.zig  panes of glass in the Metal renderer
-src/ui/surface.zig    the NSView: events, display link, occlusion, resize (surface_pointer: cursor, focus, help)
+src/ui/surface.zig    the NSView: events, display link, occlusion, resize (surface_pointer: cursor, focus, help;
+                      surface_geometry: size, scale, a drawable with fewer pixels than the display)
 src/ui/motion/        ui.motion: springs, tweens, presence, keyframes, layout,
                       drag/snap, scroll-linked values, shared elements, text
 src/ui/tester.zig     views without a window: input, time, PNG snapshots
@@ -125,7 +127,7 @@ src/ui/tt/            TrueType: font files, the installed fonts, outlines to cov
                       web fonts back to sfnt (`sfnt.zig`, `woff2*.zig`, `brotli*.zig`)
 src/ui/font_registry.zig  fonts an app brings, by family, weight, style and range
 src/ui/text_stack_*.zig   a text's fonts when it names families (`TextStyle.family`)
-src/ui/atlas_tt.zig   the glyph atlas in memory; icons.zig: line icons
+src/ui/atlas_tt.zig   the glyph atlas in memory; icons.zig: line icons; icon_set.zig: the app's icons
 src/ui/raster.zig     the CPU renderer (same pixels as shader.metal); raster_glyph.zig: its text quads
 src/ui/canvas.zig     a CPU-drawn window's pixels: only what a frame changed is drawn
 src/ui/opengl.zig     the OpenGL 3.3 renderer (Linux), and OpenGL ES 3's (Android); shader.glsl: both Metal shaders in GLSL
@@ -134,9 +136,11 @@ src/ui/d3d11.zig      the Direct3D 11 renderer (Windows), shader.hlsl; d3d11_tex
                       d3d11_video: an app's ID3D11Texture2D (NV12/P010/BGRA) and the colour stage, texture_post.hlsl
 src/ui/frame_pace.zig a display-paced clock's decisions: gathered input, when to stop (Windows' vblank clock)
 src/ui/gl.zig         OpenGL's functions, loaded with dlopen
-src/ui/images.zig     pictures (ui.image): decoded once, packed in a BGRA atlas
+src/ui/images.zig     pictures (ui.image): decoded once, packed in a BGRA atlas;
+                      images_decode: from their sources; images_room: shelves, room made in place
 src/ui/png_decode.zig PNG to pixels where ImageIO isn't (Linux, Windows, portable)
 src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg_pixels); gif_decode.zig: a GIF's first frame
+src/host_contract.zig compile-time App/Options parity (`zig build new-feature`)
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches;
                       webkit: WebKitGTK, loaded with dlopen
@@ -150,7 +154,8 @@ src/windows/          Win32 backend: app, window, surface (events, frames) +
                       NCCALCSIZE, NCHITTEST, snap layouts), window_place
                       (geometry, frame_autosave), cursor (makeCursor),
                       fdwatch, loop, tests_*
-src/ios/              UIKit backend: app and scenes, windows as stacked screens,
+src/ios/              UIKit backend: app and scenes, windows as stacked screens
+                      (app_stack.zig: present / dismiss),
                       surface (Metal view), touch (pointer, scrolling, flings),
                       keys (hardware keys, software keyboard), desktop, dialogs
 src/android/          NativeActivity backend: the activity and the app's thread (activity,
@@ -192,6 +197,9 @@ zig build lines           # enforce the 600-line limit
 zig build hot --watch     # the counter example's code as an object, rebuilt on every save:
 zig-out/bin/counter --nanoui-hot=zig-out/hot/counter.o   # ... which the running counter reloads
 zig build hot-gallery --watch   # the same for any example (hot-<example>): zig-out/hot/gallery.o
+zig build platform        # feature matrix, App/Options parity, stub files, GetProcAddress @alignCast
+zig build new-feature -- --name foo --kind app-fn   # scaffold a cross-host App feature (add --write)
+sh tools/check-cross.sh   # compile test-bin for android (skips, saying so, without an SDK; fails in CI)
 zig build run-hello       # webview + typed IPC
 zig build run-counter     # native UI
 zig build run-gallery     # native UI widgets

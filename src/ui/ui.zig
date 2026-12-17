@@ -38,6 +38,10 @@ pub const Keymap = @import("keymap.zig").Keymap;
 /// The system's editing commands (Option-Delete, Command-Left…), as `TextOp`s.
 pub const Command = @import("input.zig").Command;
 pub const TextOp = @import("input.zig").TextOp;
+pub const FocusedText = ctx_mod.FocusedText;
+pub const TextReveal = @import("input.zig").TextReveal;
+pub const text_services = @import("text_services.zig");
+pub const text_spell = @import("text_spell.zig");
 pub const Cursor = ctx_mod.Cursor;
 pub const Theme = @import("theme.zig").Theme;
 pub const A11yRole = ctx_mod.A11yRole;
@@ -65,6 +69,7 @@ pub const Length = types.Length;
 pub const Style = types.Style;
 pub const Pulse = types.Pulse;
 pub const TextStyle = types.TextStyle;
+pub const TextAlign = types.TextAlign;
 pub const WrapRule = types.WrapRule;
 pub const BaselineRule = types.BaselineRule;
 pub const GlyphSnap = types.GlyphSnap;
@@ -200,6 +205,10 @@ pub const GradientStop = types.GradientStop;
 pub const ImageOptions = widgets.ImageOptions;
 /// Where a picture comes from: encoded bytes, or premultiplied BGRA pixels.
 pub const ImageSource = @import("images.zig").Source;
+/// Decodes a picture as `ui.image` does, on any thread: an app decodes on its
+/// worker and draws the result through `.pixels`.
+pub const decodeImage = @import("images_decode.zig").load;
+pub const DecodedImage = @import("images.zig").Decoded;
 pub const svg = widgets.svg;
 /// A font the app brings, found by family name (`Theme.font`, …).
 pub const registerFont = @import("font_registry.zig").register;
@@ -226,6 +235,10 @@ pub const Span = types.Span;
 pub const heading = widgets.heading;
 pub const icon = widgets.icon;
 pub const IconOptions = widgets.IconOptions;
+/// Icons the app brings, drawn by `icon` by name on every platform.
+pub const registerIcons = @import("icon_set.zig").register;
+pub const IconSource = @import("icon_set.zig").IconSource;
+pub const IconSetOptions = @import("icon_set.zig").Options;
 pub const label = widgets.label;
 pub const button = widgets.button;
 pub const ButtonOptions = widgets.ButtonOptions;
@@ -239,6 +252,11 @@ pub const badge = widgets.badge;
 pub const kbd = widgets.kbd;
 pub const textField = textfield.textField;
 pub const TextFieldOptions = textfield.Options;
+/// The box a text or a symbol takes, as layout sizes it, before the frame
+/// is laid out (`measure_text.zig`).
+pub const measureText = @import("measure_text.zig").measureText;
+pub const measureIcon = @import("measure_text.zig").measureIcon;
+pub const TextSize = @import("measure_text.zig").TextSize;
 pub const TextBuffer = textfield.TextBuffer;
 pub const TextFieldResult = textfield.Result;
 pub const TextFieldCaret = textfield.Caret;
@@ -263,6 +281,12 @@ pub const textArea = @import("textarea.zig").textArea;
 pub const AreaOptions = @import("textarea.zig").AreaOptions;
 /// Focuses the field built next (`c.focusNext`), selecting all its text if asked.
 pub const focusNext = @import("context_hooks.zig").focusNext;
+/// The id of the box with the keyboard, or 0 (`c.focusedId`).
+pub const focusedId = @import("context_hooks.zig").focusedId;
+/// Gives the keyboard to the box with an id, or to none with 0, as a click would (`c.focusId`).
+pub const focusId = @import("context_hooks.zig").focusId;
+/// Whether the box with an id was a Tab stop in the last frame (`c.wasFocusable`).
+pub const wasFocusable = @import("context_hooks.zig").wasFocusable;
 /// A drag inside the window carrying the app's value from box to box,
 /// across panels (`drag_payload.zig`): `dragSource` on the box it starts
 /// from, `dragOver`/`dropTarget` on where it may land.
@@ -287,6 +311,8 @@ pub const scrollToEnd = @import("scroll_x.zig").scrollToEnd;
 pub const markdown = @import("markdown.zig");
 /// What a drop from another app brought (`Context.dropAt`).
 pub const Drop = @import("input.zig").Drop;
+pub const Swipe = @import("input.zig").Swipe;
+pub const trackSwipe = @import("swipe.zig").track;
 pub const MouseButton = @import("input.zig").Button;
 pub const ScrollPhase = @import("input.zig").ScrollPhase;
 /// A pen's pressure, tilt and buttons (`Input.pen`, `pen.zig`).
@@ -298,6 +324,11 @@ pub const raster = @import("raster.zig");
 
 /// What a window of native UI shows: `build` runs on every frame.
 pub const View = struct {
+    pub const FontDefaults = struct {
+        proportional: ?[]const u8 = null,
+        monospace: ?[]const u8 = null,
+    };
+
     ptr: *anyopaque,
     build: *const fn (ptr: *anyopaque, c: *Context) void,
     /// Called once after a completed CPU frame, including retained scroll
@@ -307,6 +338,15 @@ pub const View = struct {
     /// The function `build` calls, as `init` was given it: hot reloading
     /// finds its newest version by its name (`nanoui.hot`).
     target: ?*const anyopaque = null,
+    /// Fallback families when the active theme supplies no family. Keep these
+    /// strings valid for the lifetime of the mounted view.
+    font_defaults: FontDefaults = .{},
+
+    pub fn withFontDefaults(self: View, defaults: FontDefaults) View {
+        var view = self;
+        view.font_defaults = defaults;
+        return view;
+    }
 
     /// `View.init(&state, State.view)` where `fn view(s: *State, c: *ui.Context) void`.
     pub fn init(ptr: anytype, comptime build_fn: fn (@TypeOf(ptr), *Context) void) View {
@@ -349,7 +389,15 @@ test {
     _ = @import("tests_scroll_x.zig");
     _ = @import("tests_a11y_adjust.zig");
     _ = @import("tests_access.zig");
+    _ = @import("tests_access_announce.zig");
+    _ = @import("tests_access_modal.zig");
+    _ = @import("tests_access_range.zig");
+    _ = @import("tests_access_attrs.zig");
+    _ = @import("tests_access_caret.zig");
+    _ = @import("access_document.zig");
+    _ = @import("text_spell.zig");
     _ = @import("tests_text_select.zig");
+    _ = @import("tests_caret_affinity.zig");
     _ = @import("tests_shadow_x.zig");
     _ = @import("tests_text_style.zig");
     _ = @import("tests_text_extras.zig");
@@ -372,6 +420,7 @@ test {
     _ = @import("tests_scroll_api.zig");
     _ = @import("markdown.zig");
     _ = @import("tests_tester_verbs.zig");
+    _ = @import("wake_trace.zig");
     _ = @import("tester_script.zig");
     _ = @import("tests_gradient.zig");
     _ = @import("layout.zig");
@@ -379,9 +428,11 @@ test {
     _ = @import("textfield_tests.zig");
     _ = @import("tests_frame_part.zig");
     _ = @import("tests.zig");
+    _ = @import("tests_grow.zig");
     _ = @import("tests_keymap.zig");
     _ = @import("tests_multiline.zig");
     _ = @import("tests_handles.zig");
+    _ = @import("tap_menu.zig");
     _ = @import("tests_texture.zig");
     _ = @import("tests_texture_affine.zig");
     _ = @import("tests_texture_color.zig");
@@ -389,6 +440,7 @@ test {
     _ = @import("tests_texture_encoding.zig");
     _ = @import("tests_hdr_surface.zig");
     _ = @import("tests_gpu_hook.zig");
+    _ = @import("tests_encode_into.zig");
     _ = @import("color.zig");
     _ = @import("ui_gpu.zig");
     _ = @import("tests_hole.zig");
@@ -433,12 +485,20 @@ test {
     _ = @import("jpeg_decode.zig");
     _ = @import("gif_decode.zig");
     _ = @import("images.zig");
+    _ = @import("images_decode.zig");
+    _ = @import("images_room.zig");
     _ = @import("tests_images.zig");
+    _ = @import("tests_images_scroll.zig");
+    _ = @import("tests_images_room.zig");
+    _ = @import("tests_image_decode.zig");
     if (!@import("text.zig").portable) _ = @import("tests_image_orientation.zig");
     _ = @import("pacing.zig");
     _ = @import("svg.zig");
     _ = @import("tests_svg.zig");
     _ = @import("tests_truncate.zig");
+    _ = @import("tests_measure_text.zig");
+    _ = @import("tests_focus_id.zig");
+    _ = @import("tests_field_label.zig");
     if (@import("dwrite.zig").enabled) _ = @import("tests_dwrite.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11_texture.zig");
@@ -451,19 +511,34 @@ test {
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11_hdr.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("d3d11_hdr.zig");
     _ = @import("icons.zig");
+    _ = @import("icon_set.zig");
+    _ = @import("tests_icon_set.zig");
     _ = @import("frame_pace.zig");
     _ = keys;
     _ = @import("tests_textedit.zig");
+    _ = @import("tests_textedit_history.zig");
     _ = @import("tests_field.zig");
     _ = @import("text_selection.zig");
     _ = @import("tests_text_selection.zig");
     _ = @import("tests_input.zig");
     _ = @import("tests_key_up.zig");
     _ = @import("tests_backtab.zig");
+    _ = @import("tests_toggle_focus.zig");
     _ = @import("retain.zig");
+    _ = @import("layout_wrap.zig");
+    _ = @import("tests_layout.zig");
     _ = @import("tests_after_frame.zig");
+    _ = @import("tests_theme_rebuild.zig");
     if (@import("builtin").os.tag == .macos) {
         _ = @import("tests_menu.zig");
         _ = @import("tests_a11y.zig");
     }
+}
+
+test {
+    _ = @import("swipe.zig");
+    _ = @import("scroll_x.zig");
+    _ = @import("tests_widget_a11y.zig");
+    _ = @import("tests_public_api.zig");
+    _ = @import("../host_contract.zig");
 }

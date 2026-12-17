@@ -10,6 +10,7 @@
 //!     }
 const std = @import("std");
 const builtin = @import("builtin");
+pub const host_contract = @import("host_contract.zig");
 
 // Zig 0.17.0 and 0.17.1's std can't build for iOS as they ship (`tools/ios/zig-lib.sh`).
 comptime {
@@ -82,7 +83,8 @@ pub const objc = if (mac or builtin.os.tag == .ios) @import("objc.zig") else str
 pub const ui = @import("ui/ui.zig");
 /// HTTP requests answered on the main thread (http.zig).
 pub const http = @import("http.zig");
-/// Haptic taps (iOS; nothing elsewhere).
+/// Haptic taps: the Mac's Force Touch trackpad, iOS, Android; nothing
+/// elsewhere. `haptics.Detents` says when a drag lands (docs/haptics.md).
 pub const haptics = @import("basics/haptics.zig");
 /// The device's location (iOS, Core Location).
 pub const location = @import("basics/location.zig");
@@ -104,8 +106,31 @@ pub const a11y = if (mac) @import("ui/a11y.zig") else struct {};
 
 pub const App = if (builtin.os.tag == .wasi) opaque {} else plat.app.App;
 pub const AppOptions = plat.app.Options;
+comptime {
+    if (builtin.os.tag != .wasi) {
+        const host: host_contract.Host = switch (builtin.os.tag) {
+            .macos => .macos,
+            .ios => .ios,
+            .windows => .windows,
+            .linux => if (is_android) .android else .linux,
+            else => unreachable,
+        };
+        host_contract.checkHost(plat.app.App, plat.app.Options, host);
+    }
+}
+/// Foreground state reported by the iOS and Android App options.
+pub const MobileActivity = @import("mobile_activity.zig").State;
 pub const Window = if (builtin.os.tag == .wasi) opaque {} else plat.window.Window;
 pub const WindowOptions = plat.window.Options;
+/// A material the system draws behind a window's client area (Windows 11's
+/// Mica, Acrylic and Tabbed backdrops), and how it is tinted.
+pub const Backdrop = @import("window_types.zig").Backdrop;
+pub const BackdropTint = @import("window_types.zig").BackdropTint;
+/// Windows' backdrop decisions (`supported`, `effective`): which materials
+/// this build can draw. Empty on other systems.
+pub const windows_backdrop = if (builtin.os.tag == .windows) @import("windows/backdrop.zig") else struct {};
+/// `setBackdrop` switches a window's material and tint live. Empty elsewhere.
+pub const windows_chrome = if (builtin.os.tag == .windows) @import("windows/chrome.zig") else struct {};
 pub const PageOptions = @import("window_types.zig").PageOptions;
 pub const PageHeader = @import("window_types.zig").PageHeader;
 pub const PageRequest = @import("window_types.zig").PageRequest;
@@ -115,11 +140,16 @@ pub const PageDropPhase = @import("window_types.zig").PageDropPhase;
 pub const PageDropOffer = @import("window_types.zig").PageDropOffer;
 pub const PageDropEvent = @import("window_types.zig").PageDropEvent;
 pub const PageFileDrop = @import("window_types.zig").PageFileDrop;
+pub const PageFileDrag = @import("window_types.zig").PageFileDrag;
 pub const PageDownloadRequest = @import("window_types.zig").PageDownloadRequest;
 pub const PageDownloadStatus = @import("window_types.zig").PageDownloadStatus;
 pub const PageDownloadResult = @import("window_types.zig").PageDownloadResult;
 pub const PageDownloadDestination = @import("window_types.zig").PageDownloadDestination;
 pub const PageDownload = @import("window_types.zig").PageDownload;
+pub const PageNavigationDecision = @import("window_types.zig").PageNavigationDecision;
+pub const PageNavigationRequest = @import("window_types.zig").PageNavigationRequest;
+pub const PageNavigationPolicy = @import("window_types.zig").PageNavigationPolicy;
+pub const PageIpcPolicy = @import("window_types.zig").PageIpcPolicy;
 /// How high a window stacks (`WindowOptions.level`, `Window.setLevel`).
 pub const WindowLevel = @import("window_types.zig").Level;
 /// A connected screen (`App.screens`), the About panel's options
@@ -148,6 +178,8 @@ pub const Tray = plat.tray.Tray;
 pub const TrayOptions = plat.tray.Options;
 pub const TrayClick = plat.tray.Click;
 pub const TrayAnchor = plat.tray.Anchor;
+pub const dialog_types = @import("dialog_types.zig");
+pub const dialog_session = @import("dialog_session.zig");
 pub const dialog = if (builtin.os.tag == .wasi) @import("dialog_types.zig") else plat.dialog;
 pub const file_picker = @import("file_picker.zig");
 pub const fdwatch = plat.fdwatch;
@@ -189,6 +221,8 @@ fn rtPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
 }
 
 test {
+    _ = dialog_types;
+    _ = dialog_session;
     _ = file_picker;
     _ = tsgen;
     _ = ui;
@@ -197,6 +231,8 @@ test {
     _ = @import("tests_page.zig");
     _ = @import("page_request.zig");
     _ = @import("page_drop.zig");
+    // Where an intercepted page download waits before it replaces anything.
+    if (mac or builtin.os.tag == .windows or (builtin.os.tag == .linux and !is_android)) _ = @import("page_download_staging.zig");
     std.testing.refAllDecls(kit);
     _ = @import("menu_types.zig");
     _ = @import("update.zig");
@@ -212,6 +248,10 @@ test {
     _ = @import("hot/mem.zig");
     _ = @import("hot/atoms.zig");
     _ = hot;
+    // `shell.openUrlResult`'s answer, handed over once.
+    _ = @import("open_url.zig");
+    _ = @import("mobile_activity.zig");
+    _ = @import("document_read_model.zig");
     _ = haptics;
     _ = location;
     _ = map;
@@ -221,6 +261,7 @@ test {
     if (builtin.os.tag != .ios) _ = @import("update_portable.zig");
     // The Windows tray's menu model and callback decoding, platform-free.
     if (builtin.os.tag != .ios) _ = @import("windows/tray_model.zig");
+    if (builtin.os.tag != .ios) _ = @import("windows/automation_model.zig");
     // The Linux tray's menu tree and its pixels, platform-free too.
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
@@ -229,13 +270,26 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/hdr_output.zig");
     // Linux renderer selection policy, platform-free model & tests.
     _ = @import("linux/renderer.zig");
+    _ = @import("android/bars_model.zig");
+    _ = @import("android/haptics_model.zig");
+    _ = @import("android/ui_jobs.zig");
+    _ = @import("android/lifecycle_model.zig");
+    _ = @import("android/share_text_model.zig");
+    _ = @import("android/ime_sync_model.zig");
+    _ = @import("android/glyphs_model.zig");
+    _ = @import("android/ime_mode.zig");
+    _ = @import("android/access_text.zig");
+    _ = @import("ui/access_selection.zig");
+    _ = @import("ui/text_services.zig");
+    _ = @import("ios/access_model.zig");
     if (is_android) {
-        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/egl.zig"), @import("android/jni.zig") }) |m| std.testing.refAllDecls(m);
+        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/window_timer.zig"), @import("android/document_read.zig"), @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/access.zig"), @import("android/egl.zig"), @import("android/jni.zig"), @import("android/glyphs.zig") }) |m| std.testing.refAllDecls(m);
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
     if (builtin.os.tag == .ios) {
-        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig") }) |m| std.testing.refAllDecls(m);
+        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig"), @import("ios/access.zig") }) |m| std.testing.refAllDecls(m);
+        _ = @import("ios/access.zig");
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("ios/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
@@ -248,11 +302,13 @@ test {
             plat.desktop,
             plat.fdwatch,
         }) |m| std.testing.refAllDecls(m);
+        std.testing.refAllDecls(plat.desktop.shell);
         if (builtin.os.tag == .windows) {
             _ = @import("windows/d3d.zig");
             _ = @import("windows/tests_surface.zig");
             // Key messages: key-ups, the repeat bit, Alt's system keys.
             _ = @import("windows/tests_keys.zig");
+            _ = @import("windows/global_shortcuts.zig");
             // Mouse buttons: the middle one, one press at a time, capture lost.
             _ = @import("windows/tests_mouse.zig");
             // A pen's POINTER_PEN_INFO read into `Input.pen`.
@@ -266,10 +322,21 @@ test {
             _ = @import("windows/chrome.zig");
             _ = @import("windows/window_place.zig");
             _ = @import("windows/tests_chrome.zig");
+            // How a window with a material presents: its extended style, its
+            // clear colour, and what happens when no chain can be made.
+            _ = @import("windows/tests_backdrop_present.zig");
             _ = @import("windows/cursor.zig");
             _ = @import("page_webview2_dock.zig");
             _ = @import("windows/tests_webview2_lifetime.zig");
             _ = @import("windows/tests_webview2_security.zig");
+            _ = @import("windows/tests_webview2_download.zig");
+            _ = @import("windows/tests_webview2_download_unit.zig");
+            _ = @import("windows/tests_webview2_drop.zig");
+            _ = @import("windows/tests_webview2_drop_unit.zig");
+            _ = @import("page_file_drag.zig");
+            _ = @import("page_webview2_file_drag.zig");
+            _ = @import("page_webview2_file_drag_ole.zig");
+            _ = @import("windows/tests_webview2_frame.zig");
             _ = @import("windows/app.zig");
             // The notification area's icon: the shell calls and the popup.
             std.testing.refAllDecls(@import("windows/tray.zig").Tray);
@@ -287,15 +354,25 @@ test {
             // desktop of its own.
             _ = @import("windows/task_dialog.zig");
             _ = @import("windows/tests_task_dialog.zig");
+            _ = @import("windows/automation.zig");
+            _ = @import("windows/tests_automation.zig");
+            _ = @import("windows/tests_automation_caret.zig");
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
+        _ = @import("windows/caption_pixels.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
         // A tray on a private session bus, when the suite has one.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
         // A page in WebKitGTK, end to end, where one is installed.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
+        if (builtin.os.tag == .linux) _ = @import("page_file_drag.zig");
+        if (builtin.os.tag == .linux) _ = @import("page_webkitgtk_file_drag.zig");
+        // `PageOptions.download` in WebKitGTK, end to end.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
+        if (builtin.os.tag == .linux) _ = @import("tests_page_nav_policy.zig");
         return;
     }
     // Analyze every declaration, used by an example or not.
@@ -314,8 +391,16 @@ test {
     // Screens, the About panel's options, recent documents.
     _ = @import("screens.zig");
     _ = @import("app_extras.zig");
-    // Windows opened while running and closed by the app, keys.
+    // Windows opened while running and closed by the app, keys, and timers.
     _ = @import("tests_window_more.zig");
+    _ = @import("apple_window_timer.zig");
+    _ = @import("tests_mac_keys.zig");
+    _ = @import("tests_mac_layout.zig");
+    _ = @import("tests_mac_a11y.zig");
+    // AppKit's launch finished before `App.run`, by a dialog, once.
+    _ = @import("tests_app_launch.zig");
+    // The drawable with fewer pixels than the display (`Options.render_scale`).
+    _ = @import("tests_window_scale.zig");
     // The mouse buttons: the middle one, one press at a time.
     _ = @import("tests_window_mouse.zig");
     // Deferred page loading, custom headers, and cross-origin redirect stripping.
@@ -324,4 +409,11 @@ test {
     _ = @import("tests_page_drop.zig");
     // Opt-in WKDownload destination, policy, and cancellation lifecycle.
     _ = @import("tests_page_download.zig");
+    // Composed page navigation policy and trusted IPC provenance.
+    _ = @import("tests_page_nav_policy.zig");
+}
+
+test {
+    if (builtin.os.tag == .macos) _ = @import("page_webkit_file_drag.zig");
+    if (builtin.os.tag == .macos) _ = @import("page_file_drag.zig");
 }

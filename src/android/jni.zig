@@ -145,6 +145,14 @@ fn invoke(env: Env, comptime sig: []const u8, comptime static: bool, target: Obj
     return if (R == bool) r != 0 else r;
 }
 
+/// Whether an instance has the method, including inherited methods.
+pub fn hasMethod(env: Env, obj: Object, name: [*:0]const u8, sig: [*:0]const u8) bool {
+    if (obj == null) return false;
+    const cls = classOf(env, obj);
+    defer deleteLocal(env, cls);
+    return methodId(env, cls, false, name, sig) != null;
+}
+
 /// Calls `obj.name(args)`; null if it threw (or there's no such method).
 pub fn call(env: Env, obj: Object, name: [*:0]const u8, comptime sig: [:0]const u8, args: []const Value) ?Return(sig) {
     if (obj == null) return null;
@@ -256,6 +264,29 @@ pub fn newStringArray(env: Env, n: i32) Object {
     return if (failed(env)) null else r;
 }
 
+pub fn newIntArray(env: Env, values: []const i32) Object {
+    const n: i32 = @intCast(values.len);
+    const array = at(env, 179, *const fn (Env, i32) callconv(.c) Object)(env, n);
+    if (failed(env) or array == null) return null;
+    at(env, 211, *const fn (Env, Object, i32, i32, [*]const i32) callconv(.c) void)(env, array, 0, n, values.ptr);
+    if (!failed(env)) return array;
+    deleteLocal(env, array);
+    return null;
+}
+
+/// A `java.nio.ByteBuffer` over `bytes`, which outlive it: Java writes
+/// into them in place.
+pub fn newDirectByteBuffer(env: Env, bytes: []u8) Object {
+    const r = at(env, 229, *const fn (Env, *anyopaque, i64) callconv(.c) Object)(env, bytes.ptr, @intCast(bytes.len));
+    return if (failed(env)) null else r;
+}
+
+pub fn readIntArray(env: Env, array: Object, values: []i32) bool {
+    if (array == null or arrayLength(env, array) != values.len) return false;
+    at(env, 203, *const fn (Env, Object, i32, i32, [*]i32) callconv(.c) void)(env, array, 0, @intCast(values.len), values.ptr);
+    return !failed(env);
+}
+
 pub fn setArrayElement(env: Env, array: Object, i: i32, value: Object) void {
     at(env, 174, *const fn (Env, Object, i32, Object) callconv(.c) void)(env, array, i, value);
     _ = failed(env);
@@ -277,6 +308,10 @@ pub fn long(j: i64) Value {
     return .{ .j = j };
 }
 
+pub fn float(f: f32) Value {
+    return .{ .f = f };
+}
+
 /// A native method, as `RegisterNatives` takes it (JNINativeMethod).
 pub const NativeMethod = extern struct {
     name: [*:0]const u8,
@@ -289,6 +324,26 @@ pub fn registerNatives(env: Env, cls: Object, methods: []const NativeMethod) boo
     const f = at(env, 215, *const fn (Env, Object, [*]const NativeMethod, i32) callconv(.c) i32);
     const r = f(env, cls, methods.ptr, @intCast(methods.len));
     return !failed(env) and r == 0;
+}
+
+/// Binds `methods` on the class named `name` ("dev.nanoui.android.NanoUIActivity")
+/// in `obj`'s class chain, which declares them `native`; false if `obj`
+/// doesn't extend it.
+pub fn registerOnAncestor(env: Env, obj: Object, name: []const u8, methods: []const NativeMethod) bool {
+    const frame = Frame.push(env, 32);
+    defer frame.pop();
+    var cls = classOf(env, obj);
+    while (cls != null) {
+        const name_object = call(env, cls, "getName", "()Ljava/lang/String;", &.{}) orelse null;
+        defer deleteLocal(env, name_object);
+        const found = fromString(env, std.heap.c_allocator, name_object) catch null;
+        defer if (found) |n| std.heap.c_allocator.free(n);
+        if (found != null and std.mem.eql(u8, found.?, name)) return registerNatives(env, cls, methods);
+        const parent = call(env, cls, "getSuperclass", "()Ljava/lang/Class;", &.{}) orelse null;
+        deleteLocal(env, cls);
+        cls = parent;
+    }
+    return false;
 }
 
 test "return types and call indices follow jni.h" {

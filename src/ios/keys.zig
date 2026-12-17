@@ -147,16 +147,7 @@ pub fn pushOp(s: *Surface, op: ctx_mod.TextOp) void {
 }
 
 fn push(s: *Surface, op: ctx_mod.TextOp) void {
-    const st = &s.keys;
-    st.ops.append(s.gpa, op) catch return;
-    s.ctx.input.ops = st.ops.items;
-    st.text.editing = true;
-    s.frame();
-    if (s.dead) return;
-    st.text.editing = false;
-    s.ctx.input.ops = &.{};
-    st.ops.clearRetainingCapacity();
-    _ = st.arena.reset(.retain_capacity);
+    textinput.apply(s, &.{op});
 }
 
 fn dupe(s: *Surface, str: []const u8) []const u8 {
@@ -366,10 +357,12 @@ fn handle(s: *Surface, key: objc.Object) bool {
         .tab => ui.Shortcut.tab,
         .escape => ui.Shortcut.escape,
         .enter => ui.Shortcut.enter,
+        .page_up => ui.Shortcut.page_up,
+        .page_down => ui.Shortcut.page_down,
         else => 0,
     } else firstChar(objc.fromNSString(objc.msg(?objc.Object, key, "charactersIgnoringModifiers", .{})));
     // As on the Mac: combinations, and the keys that move between things.
-    const moves = base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.tab or base == ui.Shortcut.escape;
+    const moves = base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.page_up or base == ui.Shortcut.page_down or base == ui.Shortcut.tab or base == ui.Shortcut.escape;
     if (base != 0 and (in.cmd or in.ctrl or (in.alt and !focused) or moves)) {
         const sc: ui.Shortcut = .{ .key = base, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift };
         @import("scenes.zig").noteActive(s.window);
@@ -383,6 +376,10 @@ fn handle(s: *Surface, key: objc.Object) bool {
         if (in.cmd and editShortcut(s, base)) return true;
     }
     if (focused) {
+        if (@import("../ui/apple_key_commands.zig").textCommand(special, base, in.cmd, in.ctrl, in.alt, in.shift)) |cmd| {
+            push(s, .{ .command = cmd });
+            return true;
+        }
         // Typed text, Return, Delete and Tab come as the field's text
         // (UIKeyInput); the keys that move the caret come here.
         const k = special orelse return false;

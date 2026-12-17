@@ -89,6 +89,28 @@ pub const Shortcut = struct {
     }
 };
 
+/// Origin of a ranged replacement so widgets and custom editors can filter or audit edits.
+pub const Source = enum { edit, spelling, autocorrect, service, writing_tools };
+
+/// Replace UTF-8 bytes `[start, end)` with `text`, guarded by optional stale-state checks.
+pub const Replacement = struct {
+    start: usize,
+    end: usize,
+    text: []const u8,
+    expected_revision: ?u64 = null,
+    expected_text: ?[]const u8 = null,
+    source: Source = .edit,
+};
+
+/// A screen reader set the selection in a published document.
+pub const A11ySelect = struct {
+    id: u64,
+    anchor_paragraph: u64,
+    anchor: usize,
+    caret_paragraph: u64,
+    caret: usize,
+};
+
 /// What text input does to the focused text, in AppKit's terms: typed or
 /// pasted text, an input method's composition, and editing commands.
 pub const TextOp = union(enum) {
@@ -99,6 +121,8 @@ pub const TextOp = union(enum) {
     unmark,
     /// A selection set from outside (iOS's text input): byte offsets.
     select: struct { anchor: usize, caret: usize },
+    /// A ranged replacement from spelling, autocorrect, Services, or Writing Tools.
+    replace_range: Replacement,
     command: Command,
 };
 
@@ -131,9 +155,24 @@ pub const Command = enum {
     /// Option-Return, Shift-Return: a new line in a multiline field.
     insert_line_break,
     insert_tab,
+    insert_backtab,
     cancel,
     copy,
     cut,
+    move_paragraph_start,
+    move_paragraph_end,
+    move_paragraph_backward,
+    move_paragraph_forward,
+    select_paragraph_start,
+    select_paragraph_end,
+    select_paragraph_backward,
+    select_paragraph_forward,
+    delete_to_paragraph_start,
+    delete_to_paragraph_end,
+    move_doc_start,
+    move_doc_end,
+    select_doc_start,
+    select_doc_end,
 };
 
 /// The focused text field as the last frame left it, for the input
@@ -144,6 +183,8 @@ pub const FocusedText = struct {
     caret: usize,
     anchor: usize,
     marked: ?[2]usize,
+    /// The wrapping geometry used by the text area for visual commands.
+    area: ?struct { style: types.TextStyle, width: f32 } = null,
     /// Where the caret is drawn, in view points.
     caret_rect: types.Rect,
     /// While composing: where the input method's selected clause (or the
@@ -151,6 +192,50 @@ pub const FocusedText = struct {
     clause_rect: ?types.Rect = null,
     /// The selection's two ends in order, line-tall, when it has one.
     ends: ?[2]types.Rect = null,
+    /// A viewport that can hide selection handles without losing their geometry.
+    selection_viewport: ?types.Rect = null,
+    /// Optional hit target for a document editor that exposes a separate
+    /// focused text ID to the input method.
+    selection_hit: ?u64 = null,
+    /// The editor handles a touch hold and drag on its existing selection.
+    carry_selection: bool = false,
+    /// Platform text services contract (range geometry, hit testing, revision, capabilities).
+    services: @import("text_services.zig").Callbacks = .{},
+    /// The style the text is drawn in (its color set), and the built-in
+    /// field's visual lines in it: for range geometry and text attributes
+    /// (`access_range`). A password field and a custom editor may publish a
+    /// style without lines.
+    style: ?types.TextStyle = null,
+    lines: ?TextLines = null,
+    /// Misspelled UTF-8 ranges in `text`, sorted and bounded. Empty for passwords.
+    misspellings: []const @import("text_services.zig").ByteRange = &.{},
+
+    /// Whether this hit belongs to the field or its separate selection surface.
+    pub fn ownsHit(f: FocusedText, hit: u64) bool {
+        return hit != 0 and (hit == f.id or hit == f.selection_hit);
+    }
+};
+
+/// Bytes `range` of box `id`'s text, to scroll into its text view at the
+/// view's `edge` (UI Automation's ScrollIntoView). A range already in view
+/// stays where it is; one taller than the view keeps its start in view.
+pub const TextReveal = struct {
+    id: u64,
+    range: @import("text_services.zig").ByteRange,
+    edge: enum { top, bottom } = .top,
+};
+
+/// A field's visual lines as the frame laid them out: each line's bytes,
+/// drawn `line_height` below the one before, from `origin` (in view points,
+/// the field's scroll taken off). `lines` is the frame's memory: it lasts
+/// until the next frame.
+pub const TextLines = struct {
+    lines: []const @import("textfield_lines.zig").Line,
+    origin: types.Point,
+    line_height: f32,
+    /// The line the caret is drawn on: where two lines share its byte, the
+    /// first after End (a text area's `wrap_end`), else the second.
+    caret_line: usize = 0,
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.
@@ -161,6 +246,13 @@ pub const Clipboard = struct {
     fn systemWrite(_: ?*anyopaque, s: []const u8) void {
         @import("../platform.zig").clipboardWrite(s);
     }
+};
+
+pub const TextDrag = struct {
+    pending: bool = false,
+    dragging: bool = false,
+    origin: types.Point = .{},
+    drop_at: usize = 0,
 };
 
 /// A text field's editing state, kept across frames.
@@ -176,6 +268,11 @@ pub const EditState = struct {
     blink: @import("caret.zig").Blink = .{},
     /// Pressed in the field: dragging extends the selection.
     selecting: bool = false,
+    drag_text: TextDrag = .{},
+    /// The horizontal goal for consecutive vertical moves in a text area.
+    vertical_goal: ?f32 = null,
+    /// The cursor is at the previous row's end when two rows share this byte.
+    wrap_end: ?usize = null,
     /// Emacs's and Vim's keys (keymap.zig) and the undo history.
     keys: KeyState = .{},
     undo: @import("undo.zig").History = .{},
@@ -222,6 +319,8 @@ pub const Drop = struct {
     text: []const u8 = "",
 };
 
+pub const Swipe = struct { owner: u64, at: types.Point, dx: f32 };
+
 pub const Input = struct {
     /// Persistent host activation, not an event edge. Inactive windows sleep.
     window_active: bool = true,
@@ -264,16 +363,23 @@ pub const Input = struct {
     /// VoiceOver activated box `id` (a double tap): its `interact` reports
     /// a click wherever the pointer is.
     a11y_press: u64 = 0,
+    /// An assistive client asked to show a range of a text (`TextReveal`).
+    a11y_reveal: ?TextReveal = null,
+    /// A screen reader set the selection in a published document (`access.document`).
+    a11y_select: ?A11ySelect = null,
     /// A pinch in this event (two fingers on a touch screen, a trackpad's
     /// magnify): how much it scaled by (1: none), about `mouse`.
     zoom: f32 = 1,
     /// How far two fingers moved together in this event.
     pan: types.Point = .{},
+    swipe: ?Swipe = null,
     key: ?Key = null,
     /// Text typed or pasted in this event.
     chars: []const u8 = "",
     /// Text input operations of this event, for the focused text field.
     ops: []const TextOp = &.{},
+    /// A deferred edit belongs to this field. Zero uses the ordinary focus routing.
+    ops_field: u64 = 0,
     /// A key combination offered in this event (`Context.shortcut`).
     shortcut: ?Shortcut = null,
     /// A key let go in this event, named as `shortcut` names keys
@@ -341,6 +447,10 @@ pub const Input = struct {
         return i.key != null or i.chars.len > 0 or i.ops.len > 0 or i.shortcut != null;
     }
 
+    pub fn opsFor(i: *const Input, field: u64) []const TextOp {
+        return if (i.ops_field == 0 or i.ops_field == field) i.ops else &.{};
+    }
+
     pub fn clearEdges(i: *Input) void {
         i.pressed = false;
         i.released = false;
@@ -352,11 +462,15 @@ pub const Input = struct {
         i.drop = null;
         i.a11y_step = null;
         i.a11y_press = 0;
+        i.a11y_reveal = null;
+        i.a11y_select = null;
         i.zoom = 1;
         i.pan = .{};
+        i.swipe = null;
         i.key = null;
         i.chars = "";
         i.ops = &.{};
+        i.ops_field = 0;
         i.shortcut = null;
         i.key_up = null;
         i.keys_released = false;

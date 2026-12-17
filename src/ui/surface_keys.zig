@@ -150,6 +150,9 @@ pub fn shortcutKey(event: objc.Object, code: u16, ignoring: u21, shift: bool) u2
 
 /// A key press, as `keyDown:` has it.
 pub fn deliver(s: *Surface, event: objc.Object) void {
+    if (s.frame_log) |*log| {
+        if (log.pending_input == null) log.pending_input = .{ .kind = .key, .received_t = cf.CACurrentMediaTime() };
+    }
     const tok = s.token();
     const code = objc.msg(u16, event, "keyCode", .{});
     const flags = objc.msg(objc.NSUInteger, event, "modifierFlags", .{});
@@ -170,7 +173,12 @@ pub fn deliver(s: *Surface, event: objc.Object) void {
     if (ign.len > 0) {
         const cp = std.unicode.utf8Decode(ign[0..@min(ign.len, cf.seqLen(ign[0]))]) catch 0;
         const key = shortcutKey(event, code, cp, in.shift);
-        const special = key == 0xF700 or key == 0xF701 or key == '\t' or key == 0x1b;
+        // A custom editor can take paging on key-down before AppKit
+        // interprets the event as a text command.
+        const special = switch (key) {
+            input.Shortcut.up, input.Shortcut.down, input.Shortcut.page_up, input.Shortcut.page_down, '\t', 0x1b => true,
+            else => false,
+        };
         const no_field = s.ctx.focused_text == null;
         // Option too: a text field with Emacs's keys takes ⌥B, ⌥F, ⌥D.
         if (in.cmd or (!composing and (in.ctrl or in.alt or special or no_field))) {
@@ -201,7 +209,7 @@ pub fn deliver(s: *Surface, event: objc.Object) void {
     in.key = keyOf(code);
     var buf: [64]u8 = undefined;
     var n: usize = 0;
-    if (in.key == null and !in.cmd and !in.ctrl) {
+    if (in.key == null and !in.cmd and !in.ctrl and s.ctx.focused_text == null) {
         const chars = objc.fromNSString(objc.msg(?objc.Object, event, "characters", .{}));
         // Printable text only: no controls, no function keys (U+F700…).
         var i: usize = 0;

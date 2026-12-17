@@ -21,6 +21,8 @@ zig build web-parity -j1
 node tools/web/parity.mjs
 zig build web-demo -j1
 node tools/web/browser.mjs
+node tools/web/picker_browser.mjs
+node tools/web/capabilities_browser.mjs
 node tools/web/serve.mjs
 ```
 
@@ -59,7 +61,12 @@ const runtime = await start({canvas, url: './my-app.wasm', device});
 
 On a page-hosted canvas, `nanoui.web.mount` follows the browser's
 `prefers-color-scheme` on both WebGPU and Canvas 2D. `Options.theme` sets a
-fixed theme, and a view's `Context.theme_chosen` takes precedence. In a Worker,
+fixed theme. When it is unset, the view's `Context.theme_chosen` wins over
+system appearance. The default shell also uses the drawn background and
+color scheme for the surrounding page. Custom shells can pass a `themeRoot`
+element to `start`. The host updates `color-scheme` and `--nanoui-background`
+on that element and restores its own inline changes on teardown. A theme root
+has one active host at a time. In a Worker,
 supply an explicit `Options.theme` for a theme other than light. The Worker does
 not receive page color-scheme changes.
 
@@ -150,6 +157,15 @@ Callers still validate content.
 JavaScript integrations can also use
 `runtime.host.pickFile({ accept, maxBytes, signal })` in a browser user gesture.
 It returns `{ name, type, bytes }` or null on cancellation.
+
+For large files in a JavaScript integration, call
+`runtime.host.pickFileBlob({ accept, maxBytes, signal })` from the same
+trusted gesture. It checks the selected size and returns the browser's
+`File` or null on cancellation without reading it into memory. Use
+`file.stream()` for incremental reads or `file.slice()` for ranges. Once
+the chooser returns the file, the caller owns the read, including
+cancellation. For example, pass a signal to `file.stream().pipeTo(writer,
+{ signal })`. The Zig semantic binding still uses bounded bytes.
 
 `start({ ..., cpuFallback: true })` uses the Zig CPU rasterizer if adapter or
 device acquisition fails. If a host-owned WebGPU device is lost, the host

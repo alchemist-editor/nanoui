@@ -22,9 +22,12 @@ pub const Result = struct {
     retained: bool = false,
 };
 
-pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32, theme: Theme, dt: f32, time: f64) Result {
+pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32, host_theme: Theme, dt: f32, time: f64) Result {
+    var theme = host_theme;
+    theme.font = theme.font orelse view.font_defaults.proportional;
+    theme.mono_font = theme.mono_font orelse view.font_defaults.monospace;
     defer if (view.after_frame) |after| after(view.ptr, c);
-    if (retain.shift(c, instances, size, scale)) {
+    if (retain.shift(c, instances, size, scale, theme)) {
         c.stats.retained = true;
         c.stats.build_ms = 0;
         c.stats.layout_ms = 0;
@@ -60,6 +63,8 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
         c.copy_requested = true;
     };
     @import("scroll_x.zig").takeScrollX(c);
+    const original_focus = c.focus;
+    const a11y_target = c.input.a11y_press;
     c.begin();
     var passes: u32 = 0;
     while (true) : (passes += 1) {
@@ -67,8 +72,34 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
         @import("tooltip.zig").flush(c);
         if (c.stack.items.len != 1)
             std.debug.panic("nanoui: {d} box(es) left open: every column, row, card, scroll and pressable needs an end", .{c.stack.items.len - 1});
+        // An accessibility target from the last frame may have disappeared.
+        if (a11y_target != 0 and c.focus == a11y_target and original_focus != a11y_target and
+            std.mem.indexOfScalar(u64, c.focusable_ids.items, a11y_target) == null and
+            std.mem.indexOfScalar(u64, c.focusable_ids.items, original_focus) != null)
+        {
+            c.focus = original_focus;
+            c.changed = true;
+        }
         if ((!c.changed and !c.input.pendingKeys()) or passes >= 3) break;
+        // Each build starts from the window's theme, as the first did, not
+        // from the one the last build left: a view that makes its theme
+        // from `c.theme` would otherwise make it again on top of itself.
+        c.theme = theme;
         c.rebuild();
+    }
+    // Resolve the default after building so a view's final theme colors the
+    // entire surface. An explicit root background takes precedence.
+    //
+    // `root_alpha` is the one thing a window's backdrop adds: the root still
+    // gets a background, at the tint's alpha, so raising it washes the frame
+    // over the material instead of leaving the root empty. At 0 it is left
+    // unset, which is what lets the DWM's material through everywhere.
+    if (c.node(0).style.background == null) {
+        if (!c.transparent_root) {
+            c.node(0).style.background = c.theme.background;
+        } else if (c.root_alpha > 0) {
+            c.node(0).style.background = c.theme.background.alpha(c.root_alpha);
+        }
     }
 
     // Copy with no field's selection to take: the page's selection.
@@ -121,6 +152,6 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     // A nested burst may outlive the build-pass budget: wake another frame.
     if (c.input.pendingKeys()) c.animating = true;
     c.stats.retained = false;
-    retain.store(c, instances);
+    retain.store(c, instances, theme);
     return .{ .hot_changed = c.hot != hot_before };
 }

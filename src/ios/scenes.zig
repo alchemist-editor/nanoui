@@ -147,6 +147,7 @@ pub fn defineClasses() objc.Class {
         .protocols = &.{"UIWindowSceneDelegate"},
         .methods = &.{
             .{ .name = "scene:willConnectToSession:options:", .imp = &sceneConnect, .types = "v@:@@@" },
+            .{ .name = "scene:openURLContexts:", .imp = &sceneOpenURLs, .types = "v@:@@" },
             .{ .name = "sceneDidBecomeActive:", .imp = &becameActive, .types = "v@:@" },
             .{ .name = "sceneWillEnterForeground:", .imp = &becameActive, .types = "v@:@" },
             .{ .name = "sceneDidEnterBackground:", .imp = &enteredBackground, .types = "v@:@" },
@@ -162,6 +163,7 @@ pub fn defineClasses() objc.Class {
         .methods = &.{
             .{ .name = "application:didFinishLaunchingWithOptions:", .imp = &didFinishLaunching, .types = "B@:@@" },
             .{ .name = "application:configurationForConnectingSceneSession:options:", .imp = &sceneConfiguration, .types = "@@:@@@" },
+            .{ .name = "application:openURL:options:", .imp = &openURL, .types = "B@:@@@" },
             .{ .name = "applicationDidBecomeActive:", .imp = &becameActive, .types = "v@:@" },
             .{ .name = "applicationWillEnterForeground:", .imp = &becameActive, .types = "v@:@" },
             .{ .name = "applicationDidEnterBackground:", .imp = &enteredBackground, .types = "v@:@" },
@@ -195,8 +197,11 @@ fn sceneConfiguration(_: objc.Object, _: objc.SEL, _: objc.Object, session: objc
     return config;
 }
 
-fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object, _: objc.Object) callconv(.c) void {
+fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object, options: objc.Object) callconv(.c) void {
     const app = App.shared() orelse return;
+    // A link that launched the app comes with its scene: handed over once
+    // the scene shows its window.
+    defer if (objc.msg(?objc.Object, options, "URLContexts", .{})) |contexts| openContexts(app, contexts);
     // One scene shows the app's stack of windows; others have one window each.
     if (app.uiwindow != null) return connectOwn(app, scene);
     // Connected in the background (a launch for a background task): no
@@ -205,11 +210,43 @@ fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object,
     const win = objc.msg(objc.Object, objc.alloc("UIWindow"), "initWithWindowScene:", .{scene});
     defer objc.release(win);
     app.attach(win);
+    if (!app.active) app.setActive(false);
+}
+
+fn sceneOpenURLs(_: objc.Object, _: objc.SEL, _: objc.Object, contexts: objc.Object) callconv(.c) void {
+    const app = App.shared() orelse return;
+    openContexts(app, contexts);
+}
+
+/// A scene's `UIOpenURLContext`s (an NSSet), in one call.
+fn openContexts(app: *App, contexts: objc.Object) void {
+    const all = objc.msg(objc.Object, contexts, "allObjects", .{});
+    _ = openUrls(app, objc.msg(objc.Object, all, "valueForKey:", .{objc.nsString("URL")}));
+}
+
+/// Without scenes, links come to the app's delegate.
+fn openURL(_: objc.Object, _: objc.SEL, _: objc.Object, url: objc.Object, _: ?objc.Object) callconv(.c) objc.BOOL {
+    const app = App.shared() orelse return objc.NO;
+    const one = objc.msg(objc.Object, objc.class("NSArray"), "arrayWithObject:", .{url});
+    return if (openUrls(app, one)) objc.YES else objc.NO;
+}
+
+/// Links that open the app (`Options.on_open_urls`), an NSArray of NSURLs:
+/// on the main thread, after the window is attached, borrowed for the call.
+/// False when none were handed over, so UIKit is told they were not opened.
+fn openUrls(app: *App, urls: objc.Object) bool {
+    const f = app.options.on_open_urls orelse return false;
+    if (objc.msg(objc.NSUInteger, urls, "count", .{}) == 0) return false;
+    var arena: std.heap.ArenaAllocator = .init(app.gpa);
+    defer arena.deinit();
+    f(app.options.ctx, objc.urlStrings(arena.allocator(), urls) catch return false);
+    return true;
 }
 
 fn sceneDisconnect(_: objc.Object, _: objc.SEL, scene: objc.Object) callconv(.c) void {
     const app = App.shared() orelse return;
     if (app.last_scene == scene) app.last_scene = null;
+    defer if (App.shared() == app and !anyForeground(scene)) app.setActive(false);
     if (app.uiwindow) |win| if (objc.msg(?objc.Object, win, "windowScene", .{}) == scene) return app.detach();
     // The person closed it: its window goes with it, its owner told.
     for (app.windows.items) |w| {
@@ -227,20 +264,23 @@ fn becameActive(_: objc.Object, _: objc.SEL, obj: objc.Object) callconv(.c) void
     app.setActive(true);
 }
 
-fn enteredBackground(_: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
+fn enteredBackground(_: objc.Object, _: objc.SEL, obj: objc.Object) callconv(.c) void {
     const app = App.shared() orelse return;
     // One window going to the background isn't the app going there.
-    if (!anyForeground()) app.setActive(false);
+    const leaving: ?objc.Object = if (objc.msg(objc.BOOL, obj, "isKindOfClass:", .{objc.class("UIScene")})) obj else null;
+    if (!anyForeground(leaving)) app.setActive(false);
 }
 
 /// Whether a scene of the app is on screen: UISceneActivationState
 /// foregroundActive 0, foregroundInactive 1, background 2.
-fn anyForeground() bool {
+fn anyForeground(leaving: ?objc.Object) bool {
     const scenes = objc.msg(objc.Object, sharedApplication(), "connectedScenes", .{});
     const all = objc.msg(objc.Object, scenes, "allObjects", .{});
     for (0..objc.msg(objc.NSUInteger, all, "count", .{})) |i| {
         const scene = objc.msg(objc.Object, all, "objectAtIndex:", .{i});
-        if (objc.msg(objc.NSInteger, scene, "activationState", .{}) < 2) return true;
+        if (scene == leaving) continue;
+        const state = objc.msg(objc.NSInteger, scene, "activationState", .{});
+        if (state == 0 or state == 1) return true;
     }
     return false;
 }

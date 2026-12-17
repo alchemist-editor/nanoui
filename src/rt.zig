@@ -36,6 +36,7 @@ comptime {
         @export(&nanoui_rt_set_font_smoothing, .{ .name = "nanoui_rt_set_font_smoothing" });
         @export(&nanoui_rt_set_inline_predictions, .{ .name = "nanoui_rt_set_inline_predictions" });
         @export(&nanoui_rt_suspend_menu_key_equivalents, .{ .name = "nanoui_rt_suspend_menu_key_equivalents" });
+        @export(&nanoui_rt_register_icons, .{ .name = "nanoui_rt_register_icons" });
         @export(&nanoui_rt_hot_start, .{ .name = "nanoui_rt_hot_start" });
         @export(&nanoui_rt_hot_generation, .{ .name = "nanoui_rt_hot_generation" });
         @export(&nanoui_rt_hot_remap, .{ .name = "nanoui_rt_hot_remap" });
@@ -77,7 +78,8 @@ fn nanoui_rt_panic(ptr: [*]const u8, len: usize, addr: usize, has_addr: u8) call
 
 // The app's settings that live in globals: this library's copy of each is
 // its own, so the app's setter forwards here as well (`ui.setFontSmoothing`,
-// `ui.setInlinePredictions`, `ui.suspendMenuKeyEquivalents`).
+// `ui.setInlinePredictions`, `ui.suspendMenuKeyEquivalents`,
+// `ui.registerIcons`).
 fn nanoui_rt_set_font_smoothing(on: u8) callconv(.c) void {
     ui.setFontSmoothing(on != 0);
 }
@@ -88,6 +90,15 @@ fn nanoui_rt_set_inline_predictions(on: u8) callconv(.c) void {
 
 fn nanoui_rt_suspend_menu_key_equivalents(on: u8) callconv(.c) void {
     ui.suspendMenuKeyEquivalents(on != 0);
+}
+
+fn nanoui_rt_register_icons(set: *const []const ui.IconSource, opts: *const ui.IconSetOptions) callconv(.c) void {
+    ui.registerIcons(set.*, opts.*);
+}
+
+fn installSignalHandlers(options: nanoui.AppOptions) void {
+    if (options.runtime_segfault_handler and std.debug.default_enable_segfault_handler)
+        std.debug.attachSegfaultHandler();
 }
 
 // Hot reloading's state is this library's: the app's calls come here.
@@ -106,13 +117,13 @@ fn nanoui_rt_hot_remap(addr: usize) callconv(.c) usize {
 }
 
 fn nanoui_rt_app_create(init_ptr: *const std.process.Init, opts_ptr: *const nanoui.AppOptions, out: **nanoui.App) callconv(.c) u8 {
-    if (std.debug.default_enable_segfault_handler) std.debug.attachSegfaultHandler();
+    installSignalHandlers(opts_ptr.*);
     out.* = nanoui.App.createImpl(init_ptr.*, opts_ptr.*) catch return 1;
     return 0;
 }
 
 fn nanoui_rt_app_create_minimal(min_ptr: *const std.process.Init.Minimal, opts_ptr: *const nanoui.AppOptions, out: **nanoui.App) callconv(.c) u8 {
-    if (std.debug.default_enable_segfault_handler) std.debug.attachSegfaultHandler();
+    installSignalHandlers(opts_ptr.*);
     out.* = createFromMinimal(min_ptr.*, opts_ptr.*) catch return 1;
     return 0;
 }

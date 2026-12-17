@@ -18,6 +18,7 @@ const surface_pen = @import("surface_pen.zig");
 pub const methods = [_]objc.Method{
     .{ .name = "isFlipped", .imp = &yes, .types = "c@:" },
     .{ .name = "acceptsFirstResponder", .imp = &yes, .types = "c@:" },
+    .{ .name = "becomeFirstResponder", .imp = &becomeFirstResponder, .types = "c@:" },
     .{ .name = "resignFirstResponder", .imp = &resignFirstResponder, .types = "c@:" },
     .{ .name = "acceptsFirstMouse:", .imp = &yes1, .types = "c@:@" },
     // A transparent NSView normally lets its superview claim title-bar
@@ -55,7 +56,7 @@ pub const methods = [_]objc.Method{
     .{ .name = "metalDisplayLink:needsUpdate:", .imp = &link_pace.metalDisplayLinkNeedsUpdate, .types = "v@:@@" },
     .{ .name = "viewWillStartLiveResize", .imp = &link_pace.liveResizeStart, .types = "v@:" },
     .{ .name = "viewDidEndLiveResize", .imp = &link_pace.liveResizeEnd, .types = "v@:" },
-} ++ keys.methods ++ textinput.methods ++ a11y.methods ++ surface_pen.methods;
+} ++ keys.methods ++ textinput.methods ++ @import("text_services_mac.zig").methods ++ a11y.methods ++ surface_pen.methods;
 
 /// What drags from other apps may bring.
 pub const drag_types = [_][]const u8{ "public.url", "public.file-url", "public.utf8-plain-text" };
@@ -122,12 +123,31 @@ fn dockedHit(obj: objc.Object, local: objc.CGPoint) ?objc.Object {
     return null;
 }
 
-/// The view gives up the keyboard (a page took it): no box has the focus.
+/// The view gives up the keyboard (a page or sibling AppKit control took
+/// it): preserve the focused control so returning responder restores it.
 fn resignFirstResponder(obj: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {
     const s = surfaceOf(obj) orelse return objc.YES;
+    if (s.ctx.focus != 0) s.prior_focus = s.ctx.focus;
     s.last_focus = 0;
     s.ctx.focus = 0;
     @import("surface_keys.zig").releaseKeys(s);
+    return objc.YES;
+}
+
+/// The view regains the keyboard: restore its prior focused control if it
+/// still exists and no new NanoUI focus was chosen.
+fn becomeFirstResponder(obj: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {
+    const s = surfaceOf(obj) orelse return objc.YES;
+    const prior = s.prior_focus;
+    s.prior_focus = 0;
+    if (s.ctx.focus == 0 and prior != 0 and std.mem.indexOfScalar(u64, s.ctx.last_focusable_ids.items, prior) != null) {
+        s.ctx.focus = prior;
+        if (s.ctx.building) {
+            s.ctx.changed = true;
+        } else if (s.in_frame) {
+            s.requestFrame();
+        } else s.frame();
+    }
     return objc.YES;
 }
 
@@ -335,6 +355,9 @@ fn scrollWheel(obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) v
     if (took or (wheel and s.visible())) s.scroll.add(dy, cf.CACurrentMediaTime());
     const release_over = !s.ctx.scroll_holding and s.ctx.hasOverscroll();
     if (!took and dx == 0 and !wheel and !release_over) return;
+    if (s.frame_log) |*log| {
+        if (log.pending_input == null) log.pending_input = .{ .kind = .wheel, .received_t = cf.CACurrentMediaTime() };
+    }
     if (s.visible()) {
         in.scroll.x += dx;
         s.requestFrame();

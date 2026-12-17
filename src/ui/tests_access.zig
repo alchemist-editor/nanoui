@@ -526,3 +526,66 @@ test "options clipped by their listbox count; a hidden one does not" {
     try testing.expectEqualStrings("Command 2", find(els, "Command 2").label);
     try testing.expect(shown.count < 29);
 }
+
+test "an explicitly described password is marked in the accessibility tree" {
+    const Password = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const field = ui.div(c).w(100).h(30);
+            defer field.end();
+            access.describe(c, field.index, .{ .role = .text_field, .password = true, .value = "secret" });
+        }
+    };
+    var p: Password = .{};
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&p, Password.view), .{});
+    defer t.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const items = try elements(&t, arena.allocator());
+    try std.testing.expectEqual(@as(usize, 1), items.len);
+    try std.testing.expect(items[0].password);
+}
+
+test "an editable document can expose inline controls without repeating its text" {
+    const Document = struct {
+        done: bool = false,
+        secure: bool = false,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            const editor = ui.div(c).column().p(10).gap(8).control();
+            defer editor.end();
+            access.describe(c, editor.index, .{
+                .role = .text_field,
+                .label = "Notes",
+                .value = if (self.secure) "" else "Plan the release.",
+                .password = self.secure,
+                .expose_controls = true,
+            });
+            ui.text(c, "Plan the release.", .{});
+            _ = ui.checkbox(c, "Task complete", &self.done);
+        }
+    };
+    var document: Document = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(testing.allocator, .init(&document, Document.view), .{});
+    defer tester.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const first = try elements(&tester, arena.allocator());
+    try testing.expectEqual(@as(usize, 2), first.len);
+    try testing.expectEqual(access.Role.text_field, first[0].role);
+    try testing.expectEqualStrings("Plan the release.", first[0].value);
+    try testing.expectEqual(access.Role.checkbox, first[1].role);
+    try testing.expectEqualStrings("Task complete", first[1].label);
+    tester.ctx.a11yPress(first[1].id);
+    tester.frame();
+    try testing.expect(document.done);
+    tester.frame();
+    try testing.expect(document.done);
+    document.secure = true;
+    tester.frame();
+    const secure = try elements(&tester, arena.allocator());
+    try testing.expectEqual(@as(usize, 1), secure.len);
+    try testing.expect(secure[0].password);
+    try testing.expectEqualStrings("", secure[0].value);
+}

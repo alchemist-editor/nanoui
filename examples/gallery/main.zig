@@ -183,7 +183,7 @@ pub const Gallery = struct {
         }
         if (g.page == catalog.colors) return g.foundations.colors(c);
         if (g.page == catalog.icons) return g.foundations.icons(c, if (phone.compact(c)) 0 else sidebar.width);
-        if (catalog.component(g.page)) |comp| return @import("components.zig").view(&g.components, c, comp);
+        if (catalog.component(g.page)) |comp| return @import("components.zig").view(&g.components, c, comp, g.window);
         ui.scroll(c, .{ .grow = 1, .width = .fill, .height = .fill, .padding = .all(if (phone.compact(c)) 24 else 28), .gap = 20 });
         defer ui.end(c);
         switch (g.page) {
@@ -499,9 +499,27 @@ pub fn main(init: std.process.Init) !void {
         .title = "Gallery",
         .width = 1040,
         .height = 700,
-        .min_width = 600,
+        // Below the phone's breakpoint (`phone.compact`: `size.w < 600`), so
+        // the narrow layout is reachable — a minimum at the breakpoint itself
+        // would pin the window at the widest "compact" width and never let the
+        // layout switch.
+        .min_width = 420,
         .min_height = 400,
         .title_bar = .hidden,
+        // The Windows page's "This window" card is about this window, so it is
+        // made with a material already: Mica where the build can draw it. That
+        // card never retargets — the second window has a card of its own.
+        //
+        // Whether it presents through DirectComposition is decided here, once,
+        // from that material — it cannot change later, which is why the card
+        // can switch the material freely and `.none` still comes back.
+        .backdrop = g.windows.host_backdrop,
+        // No cover: the material is the background, and the view's own cards
+        // and panels sit on it. A cover near 1 makes the window an ordinary
+        // opaque surface and the material invisible, which is not what a page
+        // about materials should open on. The Backdrop card raises it when the
+        // user wants to see what a cover does.
+        .backdrop_tint = .{ .opacity = g.windows.host_cover },
         .content = .{ .view = .init(&g, Gallery.view) },
     });
     g.window = win;

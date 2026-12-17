@@ -21,6 +21,17 @@ pub const MessageKind = dialog_types.MessageKind;
 pub const MessageOptions = dialog_types.MessageOptions;
 pub const MessageResult = dialog_types.MessageResult;
 pub const freePaths = dialog_types.freePaths;
+pub const Filter = dialog_types.Filter;
+pub const OpenResult = dialog_types.OpenResult;
+pub const SaveResult = dialog_types.SaveResult;
+pub const PromptOptions = dialog_types.PromptOptions;
+pub const PromptResult = dialog_types.PromptResult;
+pub const OpenCallback = dialog_types.OpenCallback;
+pub const SaveCallback = dialog_types.SaveCallback;
+pub const PromptCallback = dialog_types.PromptCallback;
+pub const ReadDocumentOptions = @import("document_read.zig").Options;
+pub const ReadDocumentResult = @import("document_read.zig").Result;
+pub const readDocumentForWindow = @import("document_read.zig").open;
 
 /// What a message's `what` says, from the request's own `base` (a dialog
 /// asked for while another waits keeps apart): a button (0, 1, 2),
@@ -296,23 +307,8 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
 /// Binds NanoUIActivity's `nanouiDocumentAnswered` to `documentAnswered`;
 /// false if the activity doesn't extend it.
 fn registerPicker(env: jni.Env, host: jni.Object) bool {
-    const frame = jni.Frame.push(env, 32);
-    defer frame.pop();
-    var cls = jni.classOf(env, host);
-    while (cls != null) {
-        const name_object = jni.call(env, cls, "getName", "()Ljava/lang/String;", &.{}) orelse null;
-        defer jni.deleteLocal(env, name_object);
-        const name = jni.fromString(env, std.heap.c_allocator, name_object) catch null;
-        defer if (name) |n| std.heap.c_allocator.free(n);
-        if (name != null and std.mem.eql(u8, name.?, "dev.nanoui.android.NanoUIActivity")) {
-            const methods = [_]jni.NativeMethod{.{ .name = "nanouiDocumentAnswered", .signature = "()V", .func = @ptrCast(&documentAnswered) }};
-            return jni.registerNatives(env, cls, &methods);
-        }
-        const parent = jni.call(env, cls, "getSuperclass", "()Ljava/lang/Class;", &.{}) orelse null;
-        jni.deleteLocal(env, cls);
-        cls = parent;
-    }
-    return false;
+    const methods = [_]jni.NativeMethod{.{ .name = "nanouiDocumentAnswered", .signature = "()V", .func = @ptrCast(&documentAnswered) }};
+    return jni.registerOnAncestor(env, host, "dev.nanoui.android.NanoUIActivity", &methods);
 }
 
 /// On the copying thread (or Java's): the app's thread looks for the answer.

@@ -71,7 +71,12 @@ test "command palette opens on shortcut, filters, navigates, and closes on escap
     try testing.expect(g.palette.open);
     try testing.expect(t.hasText("Jump to a page or run an action…"));
 
+    const page_before_typing = g.page;
+    t.ctx.input.key = .enter;
     t.typeText("studio");
+    try testing.expect(g.palette.open);
+    try testing.expectEqual(page_before_typing, g.page);
+    try testing.expectEqualStrings("studio", g.palette.query.text());
     t.frame();
     _ = t.shortcut(.{ .key = ui.Shortcut.enter });
     t.settle(1);
@@ -300,6 +305,40 @@ test "the foundations list the theme's colors and filter the icons" {
     try testing.expect(!t.hasText("trash"));
 }
 
+const Captioned = struct {
+    g: *Gallery,
+    fn view(self: *@This(), c: *ui.Context) void {
+        c.title_bar_insets = .{ .right = 3 * kit.caption.width, .top = kit.caption.height };
+        Gallery.view(self.g, c);
+    }
+};
+
+test "Gallery uses the full width below the caption buttons for icon search" {
+    var g: Gallery = .{ .page = catalog.icons };
+    defer g.deinit();
+    var host: Captioned = .{ .g = &g };
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&host, Captioned.view), .{ .width = 1040, .height = 700 });
+    defer t.deinit();
+    for ([_]f32{ 1040, 600 }) |width| {
+        g.foundations.icon_search.clear();
+        t.resize(width, 700);
+        t.settle(2);
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        var tree: std.ArrayList(ui.access.Element) = .empty;
+        try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+        const field = for (tree.items) |el| {
+            if (el.role == .text_field and std.mem.eql(u8, el.label, "Search icons")) break el.rect;
+        } else return error.MissingIconSearch;
+        try testing.expect(field.y >= t.ctx.title_bar_height);
+        try testing.expect(field.x + field.w > width - t.ctx.title_bar_insets.right);
+        t.click(field.x + field.w - 2, field.y + 1);
+        t.typeText("chevron");
+        try testing.expectEqualStrings("chevron", g.foundations.icon_search.text());
+    }
+}
+
 fn c_count(_: *Gallery) []const u8 {
     const S = struct {
         var buf: [32]u8 = undefined;
@@ -309,4 +348,105 @@ fn c_count(_: *Gallery) []const u8 {
 
 test {
     _ = catalog;
+}
+
+test "a closed demo window clears the pointer only if it is the one held" {
+    // What the review asked for: closing the demo through *its own* window
+    // must clear `demo_window`, not just the page's Toggle. The identity check
+    // is what makes a deferred close safe — by the time it runs, the toggle may
+    // already have opened a replacement, and clearing then would lose it.
+    const windows = @import("windows.zig");
+    var d: windows.Demo = .{};
+
+    // Two addresses that are never dereferenced: the callback only compares
+    // them, so this needs no live window and no app.
+    const first: *nanoui.Window = @ptrFromInt(@alignOf(nanoui.Window) * 8);
+    const second: *nanoui.Window = @ptrFromInt(@alignOf(nanoui.Window) * 16);
+
+    d.demo_window = first;
+    windows.Demo.closed(@ptrCast(&d), first);
+    try testing.expectEqual(@as(?*nanoui.Window, null), d.demo_window);
+
+    // A deferred close for a window that is no longer the one held must leave
+    // the replacement alone.
+    d.demo_window = second;
+    windows.Demo.closed(@ptrCast(&d), first);
+    try testing.expectEqual(second, d.demo_window.?);
+}
+
+test "gallery dialog page shows compound-extension recipes and settles cleanly" {
+    var g: Gallery = .{ .page = catalog.find("dialog").? };
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 760 });
+    defer t.deinit();
+    t.settle(2);
+    try testing.expect(t.hasText("sample.tsv.gz"));
+    try testing.expect(t.hasText("DATA.TSV.GZ"));
+    try testing.expect(t.hasText("notes.txt.gz"));
+    try testing.expect(!t.ctx.animating);
+    try testing.expect(t.ctx.frame_in == null);
+}
+
+fn expectNoSecretLeak(t: *ui.Tester, secret: []const u8) !void {
+    for (t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| try testing.expect(std.mem.indexOf(u8, tx.str, secret) == null),
+        else => {},
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    for (tree.items) |el| {
+        try testing.expect(std.mem.indexOf(u8, el.label, secret) == null);
+        try testing.expect(std.mem.indexOf(u8, el.value, secret) == null);
+    }
+}
+
+test "gallery secure prompt hides secret from accessibility, cancels once, and wipes buffer" {
+    var g: Gallery = .{ .page = catalog.find("dialog").? };
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 760 });
+    defer t.deinit();
+    t.settle(1);
+
+    try t.clickText("Secure prompt…");
+    t.settle(1);
+    try testing.expect(g.components.dialogs.prompt_open);
+    t.typeText("s3cr3t-tok3n");
+    t.frame();
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    const pw = for (tree.items) |el| {
+        if (el.role == .text_field and std.mem.eql(u8, el.label, "API token")) break el;
+    } else return error.MissingPromptField;
+    try testing.expect(pw.password);
+    try testing.expectEqualStrings("", pw.value);
+    try expectNoSecretLeak(&t, "s3cr3t-tok3n");
+
+    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+    t.settle(1);
+    try testing.expect(!g.components.dialogs.prompt_open);
+    try testing.expect(!g.components.dialogs.prompt_session.isOpen());
+    try testing.expectEqual(@as(usize, 1), g.components.dialogs.cancels);
+    try testing.expectEqual(@as(usize, 0), g.components.dialogs.submits);
+    try testing.expectEqual(@as(usize, 0), g.components.dialogs.prompt_buf.text().len);
+
+    try t.clickText("Secure prompt…");
+    t.settle(1);
+    t.typeText("my-api-key");
+    t.frame();
+    try t.clickText("Submit");
+    t.settle(1);
+    try testing.expect(!g.components.dialogs.prompt_open);
+    try testing.expectEqual(@as(usize, 1), g.components.dialogs.submits);
+    try testing.expectEqual(@as(usize, 1), g.components.dialogs.cancels);
+    try testing.expectEqual(@as(usize, 10), g.components.dialogs.last_len);
+    try testing.expectEqual(@as(usize, 0), g.components.dialogs.prompt_buf.text().len);
+    try expectNoSecretLeak(&t, "my-api-key");
+    try testing.expect(t.hasText("Submitted (10 bytes, redacted)"));
 }
