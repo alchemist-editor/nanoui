@@ -1,6 +1,6 @@
 .{
     .name = .nanoui,
-    .version = "0.15.0",
+    .version = "0.16.0",
     .fingerprint = 0xd93ac916310aedc1,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
@@ -19,6 +19,7 @@
         // build.zig builds the fixtures in its test step and imports
         // startup_alert_build.zig to do it.
         "tools/fixtures",
+        "tools/hot/build.zig",
         "build.zig",
         "build.zig.zon",
         "src",

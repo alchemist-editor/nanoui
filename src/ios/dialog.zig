@@ -28,6 +28,8 @@ pub const PromptResult = dialog_types.PromptResult;
 pub const OpenCallback = dialog_types.OpenCallback;
 pub const SaveCallback = dialog_types.SaveCallback;
 pub const PromptCallback = dialog_types.PromptCallback;
+pub const MessageSheetResult = dialog_types.MessageSheetResult;
+pub const MessageCallback = dialog_types.MessageCallback;
 pub const ReadDocumentOptions = @import("document_read.zig").Options;
 pub const ReadDocumentResult = @import("document_read.zig").Result;
 pub const readDocumentForWindow = @import("document_read.zig").open;
@@ -322,4 +324,27 @@ pub fn save(gpa: std.mem.Allocator, opts: SaveOptions) !?[]u8 {
     const file = if (ext.len > 0) try std.fmt.allocPrint(gpa, "{s}.{s}", .{ name, ext }) else try gpa.dupe(u8, name);
     defer gpa.free(file);
     return try std.fs.path.join(gpa, &.{ dir, file });
+}
+
+/// A text field's text, asked for in an alert with the field's text in it
+/// (tvOS: its keyboard comes with the alert's field). The answer is the
+/// caller's to free; null when canceled.
+pub fn editText(gpa: std.mem.Allocator, initial: []const u8, secure: bool) !?[]u8 {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const st = AlertState.create() orelse return null;
+    const a = alert("", "");
+    objc.msg(void, a, "addTextFieldWithConfigurationHandler:", .{@as(?*anyopaque, null)});
+    const field = objc.msg(objc.Object, objc.msg(objc.Object, a, "textFields", .{}), "firstObject", .{});
+    objc.msg(void, field, "setSecureTextEntry:", .{if (secure) objc.YES else objc.NO});
+    if (!secure) objc.msg(void, field, "setText:", .{objc.nsString(initial)});
+    st.buttons[0] = .{ .wait = &st.wait, .index = 0 };
+    st.buttons[1] = .{ .wait = &st.wait, .index = 1 };
+    addButton(a, "Cancel", 1, &st.buttons[0]);
+    addButton(a, "Done", 0, &st.buttons[1]);
+    const shown = present(a, &st.wait);
+    const pressed = st.wait.button;
+    st.finish(shown);
+    if (shown != .answered or pressed != 1) return null;
+    return try gpa.dupe(u8, objc.fromNSString(objc.msg(?objc.Object, field, "text", .{})));
 }

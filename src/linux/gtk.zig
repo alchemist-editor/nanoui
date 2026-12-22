@@ -13,8 +13,19 @@ pub const ChildFn = *const fn (pid: c_int, status: c_int, data: ?*anyopaque) cal
 pub const TickFn = *const fn (widget: *Widget, clock: ?*anyopaque, data: ?*anyopaque) callconv(.c) c_int;
 pub const WeakNotify = *const fn (data: ?*anyopaque, where_the_object_was: *anyopaque) callconv(.c) void;
 
+/// GLib's doubly linked list, as GTK 3 hands its toplevels over.
+pub const GList = extern struct { data: ?*anyopaque, next: ?*GList, prev: ?*GList };
+
 pub const Rectangle = extern struct { x: c_int, y: c_int, width: c_int, height: c_int };
 pub const Requisition = extern struct { width: c_int, height: c_int };
+/// Prefix of GTK 3's GdkEventOwnerChange.
+pub const EventOwnerChange = extern struct {
+    kind: c_int,
+    window: ?*Widget,
+    send_event: i8,
+    owner: ?*Widget,
+    reason: c_int,
+};
 
 /// What GTK 3 and 4 both have, alike: GLib, GObject, cairo, and the GTK
 /// calls that didn't change.
@@ -27,12 +38,14 @@ pub const Api = struct {
     g_unix_fd_add: *const fn (fd: c_int, condition: c_uint, func: FdFn, data: ?*anyopaque) callconv(.c) c_uint,
     g_child_watch_add: *const fn (pid: c_int, func: ChildFn, data: ?*anyopaque) callconv(.c) c_uint,
     g_main_context_iteration: *const fn (ctx: ?*anyopaque, may_block: c_int) callconv(.c) c_int,
+    g_main_context_find_source_by_id: *const fn (ctx: ?*anyopaque, id: c_uint) callconv(.c) ?*anyopaque,
     g_main_loop_new: *const fn (ctx: ?*anyopaque, running: c_int) callconv(.c) *anyopaque,
     g_main_loop_run: *const fn (loop: *anyopaque) callconv(.c) void,
     g_main_loop_quit: *const fn (loop: *anyopaque) callconv(.c) void,
     g_main_loop_unref: *const fn (loop: *anyopaque) callconv(.c) void,
     g_free: *const fn (ptr: ?*anyopaque) callconv(.c) void,
     g_object_unref: *const fn (obj: *anyopaque) callconv(.c) void,
+    g_object_notify: *const fn (obj: *anyopaque, property: [*:0]const u8) callconv(.c) void,
     g_object_ref: *const fn (obj: *anyopaque) callconv(.c) *anyopaque,
     g_object_ref_sink: *const fn (obj: *anyopaque) callconv(.c) *anyopaque,
     g_object_weak_ref: *const fn (obj: *anyopaque, notify: WeakNotify, data: ?*anyopaque) callconv(.c) void,
@@ -72,6 +85,7 @@ pub const Api = struct {
     gtk_window_fullscreen: *const fn (w: *Widget) callconv(.c) void,
     gtk_window_unfullscreen: *const fn (w: *Widget) callconv(.c) void,
     gtk_window_is_active: *const fn (w: *Widget) callconv(.c) c_int,
+    gtk_widget_get_mapped: *const fn (w: *Widget) callconv(.c) c_int,
     gtk_widget_set_size_request: *const fn (w: *Widget, width: c_int, height: c_int) callconv(.c) void,
     gtk_widget_queue_draw: *const fn (w: *Widget) callconv(.c) void,
     gtk_widget_get_allocated_width: *const fn (w: *Widget) callconv(.c) c_int,
@@ -92,6 +106,7 @@ pub const Api = struct {
     gtk_im_context_get_preedit_string: *const fn (im: *anyopaque, str: *?[*:0]u8, attrs: ?*anyopaque, cursor: *c_int) callconv(.c) void,
     gtk_message_dialog_new: *const fn (parent: ?*Widget, flags: c_int, kind: c_int, buttons: c_int, format: [*:0]const u8, ...) callconv(.c) *Widget,
     gtk_dialog_add_button: *const fn (dialog: *Widget, text: [*:0]const u8, response: c_int) callconv(.c) ?*Widget,
+    gtk_dialog_response: *const fn (dialog: *Widget, response: c_int) callconv(.c) void,
     gtk_native_dialog_show: *const fn (dialog: *anyopaque) callconv(.c) void,
     gtk_native_dialog_destroy: *const fn (dialog: *anyopaque) callconv(.c) void,
     gtk_native_dialog_hide: *const fn (dialog: *anyopaque) callconv(.c) void,
@@ -128,6 +143,8 @@ pub const Api3 = struct {
     gtk_main: *const fn () callconv(.c) void,
     gtk_main_quit: *const fn () callconv(.c) void,
     gtk_window_new: *const fn (kind: c_int) callconv(.c) *Widget,
+    gtk_window_list_toplevels: *const fn () callconv(.c) ?*GList,
+    g_list_free: *const fn (list: ?*GList) callconv(.c) void,
     gtk_window_resize: *const fn (w: *Widget, width: c_int, height: c_int) callconv(.c) void,
     gtk_window_move: *const fn (w: *Widget, x: c_int, y: c_int) callconv(.c) void,
     gtk_window_get_size: *const fn (w: *Widget, width: *c_int, height: *c_int) callconv(.c) void,
@@ -167,6 +184,8 @@ pub const Api3 = struct {
     gtk_im_context_set_client_window: *const fn (im: *anyopaque, window: ?*anyopaque) callconv(.c) void,
     gtk_im_context_filter_keypress: *const fn (im: *anyopaque, event: *Event) callconv(.c) c_int,
     gtk_clipboard_get: *const fn (selection: ?*anyopaque) callconv(.c) *anyopaque,
+    gdk_display_supports_selection_notification: *const fn (display: *anyopaque) callconv(.c) c_int,
+    gdk_selection_owner_get: *const fn (selection: ?*anyopaque) callconv(.c) ?*Widget,
     gtk_clipboard_set_text: *const fn (cb: *anyopaque, text: [*]const u8, len: c_int) callconv(.c) void,
     gtk_clipboard_wait_for_text: *const fn (cb: *anyopaque) callconv(.c) ?[*:0]u8,
     gtk_dialog_run: *const fn (dialog: *Widget) callconv(.c) c_int,
@@ -174,6 +193,8 @@ pub const Api3 = struct {
     gtk_file_chooser_set_current_folder: *const fn (chooser: *anyopaque, folder: [*:0]const u8) callconv(.c) c_int,
     gtk_file_chooser_get_filenames: *const fn (chooser: *anyopaque) callconv(.c) ?*SList,
     gtk_file_chooser_get_filename: *const fn (chooser: *anyopaque) callconv(.c) ?[*:0]u8,
+    gtk_get_current_event: *const fn () callconv(.c) ?*Event,
+    gdk_event_free: *const fn (e: *Event) callconv(.c) void,
     gdk_event_get_coords: *const fn (e: *Event, x: *f64, y: *f64) callconv(.c) c_int,
     gdk_event_get_button: *const fn (e: *Event, button: *c_uint) callconv(.c) c_int,
     gdk_event_get_click_count: *const fn (e: *Event, count: *c_uint) callconv(.c) c_int,
@@ -192,6 +213,7 @@ pub const Api3 = struct {
 pub const Api4 = struct {
     gtk_init_check: *const fn () callconv(.c) c_int,
     gtk_window_new: *const fn () callconv(.c) *Widget,
+    gtk_window_get_toplevels: *const fn () callconv(.c) *anyopaque,
     gtk_window_set_child: *const fn (w: *Widget, child: ?*Widget) callconv(.c) void,
     gtk_overlay_set_child: *const fn (overlay: *Widget, child: *Widget) callconv(.c) void,
     gtk_window_controls_new: *const fn (side: c_int) callconv(.c) *Widget,
@@ -315,6 +337,31 @@ pub var v4 = false;
 pub var force3 = false;
 var loaded = false;
 var display: ?bool = null;
+var startup_envp_checked = false;
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+/// Run before dlopen. GTK 4 can shorten envp at load time, GTK 3 at init.
+/// Zig 0.17 uses the old length and can panic on the first stderr write.
+/// https://codeberg.org/ziglang/zig/issues/35512
+/// Remove after https://codeberg.org/ziglang/zig/pulls/36817 ships.
+pub fn protectStartupEnvp() void {
+    if (startup_envp_checked) return;
+    startup_envp_checked = true;
+
+    // GTK clears these to prevent inheritance by child processes.
+    // DESKTOP_STARTUP_ID tracks launch notifications.
+    // XDG_ACTIVATION_TOKEN requests Wayland window activation.
+    // DESKTOP_AUTOSTART_ID identifies the session manager's client.
+    if (std.c.getenv("DESKTOP_STARTUP_ID") == null and
+        std.c.getenv("XDG_ACTIVATION_TOKEN") == null and
+        std.c.getenv("DESKTOP_AUTOSTART_ID") == null) return;
+
+    // A temporary entry makes glibc copy the table, leaving Zig's envp intact.
+    const key = "NANOUI_GTK_ENV_PROBE";
+    if (std.c.getenv(key) == null and setenv(key, "1", 0) == 0) _ = unsetenv(key);
+}
 
 /// `NANOUI_GTK=3` asks for GTK 3.
 pub fn wantsThree() bool {
@@ -337,6 +384,7 @@ pub fn ready() bool {
 /// Enough for GLib's timers and watches: `ready` starts it for windows.
 pub fn load() bool {
     if (loaded) return true;
+    protectStartupEnvp();
     if (!wantsThree() and !force3) {
         // Ahead of GTK 4, when a layer surface is coming: see `layerShellLib`.
         if (wants_layer_shell) _ = layerShellLib();
@@ -364,6 +412,38 @@ fn table(comptime T: type, lib: *anyopaque, out: *T) bool {
         @field(out.*, name) = @ptrCast(@alignCast(sym));
     }
     return true;
+}
+
+/// Whether any of the process's GTK windows on screen has the focus: the
+/// app's own, or one GTK made for it (a message box, a file chooser drawn
+/// in process). A window hidden while it had the focus may still say so.
+pub fn anyToplevelActive() bool {
+    if (!loaded) return false;
+    if (v4) {
+        // A list model GTK keeps; each item is handed over with a reference.
+        const list = v4api.gtk_window_get_toplevels();
+        const n = v4api.g_list_model_get_n_items(list);
+        var i: c_uint = 0;
+        while (i < n) : (i += 1) {
+            const win = v4api.g_list_model_get_item(list, i) orelse continue;
+            defer api.g_object_unref(win);
+            if (focused(win)) return true;
+        }
+        return false;
+    }
+    // A new list, of windows it does not own.
+    const head = v3.gtk_window_list_toplevels();
+    defer v3.g_list_free(head);
+    var node = head;
+    while (node) |n| : (node = n.next) {
+        const win = n.data orelse continue;
+        if (focused(win)) return true;
+    }
+    return false;
+}
+
+fn focused(win: *Widget) bool {
+    return api.gtk_widget_get_mapped(win) != 0 and api.gtk_window_is_active(win) != 0;
 }
 
 pub fn connect(instance: *anyopaque, signal: [*:0]const u8, handler: Callback, data: ?*anyopaque) void {
@@ -400,3 +480,4 @@ pub const super_mask = 1 << 26;
 // Event types.
 pub const double_press = 5;
 pub const triple_press = 6;
+pub const drop_start = 26; // GTK 3: GDK_DROP_START

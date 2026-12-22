@@ -18,12 +18,23 @@ pub const Kind = enum {
     na,
 };
 
-pub const Want = enum { present, absent };
+pub const Want = enum {
+    present,
+    absent,
+    /// `needle` is an `App.Options` hook, and `path` calls it: reads
+    /// `options.<needle>` to call it (`orelse`, `) |f|`, `.?(`). A field's
+    /// declaration is not a call.
+    called,
+    /// `path` never calls the hook `needle`.
+    not_called,
+};
 
 pub const Ev = struct {
     path: []const u8,
     needle: []const u8,
     want: Want,
+    /// The host whose cell a `called` line proves.
+    host: ?Host = null,
 };
 
 pub const Feature = struct {
@@ -46,13 +57,16 @@ pub const StubFile = struct {
 };
 
 pub const stub_files = [_]StubFile{
-    .{ .path = "src/global_shortcuts_stub.zig", .issue = 502, .why = "Linux; iOS/Android share the file because they have no OS global shortcut API" },
+    .{ .path = "src/global_shortcuts_stub.zig", .why = "iOS and Android have no OS global shortcut API" },
 };
 
 pub const features = [_]Feature{
+    // `App.Options` hooks: a `yes` cell needs a `called` line for that host,
+    // or `validate` fails. A host that declares a hook and never calls it
+    // is `no` (with an issue or a why) or `na`, never `yes`.
     .{
         .name = "App.Options.on_open_urls",
-        .issue = 490,
+        .why = "Android's Options has no on_open_urls yet; Linux and Windows: the URLs a launch carries, not a running app's",
         .macos = .yes,
         .ios = .yes,
         .linux = .yes,
@@ -60,57 +74,86 @@ pub const features = [_]Feature{
         .android = .no,
         .web = .na,
         .evidence = &.{
-            .{ .path = "src/app.zig", .needle = "on_open_urls", .want = .present },
-            .{ .path = "src/windows/app.zig", .needle = "on_open_urls", .want = .present },
-            .{ .path = "src/linux/app.zig", .needle = "on_open_urls", .want = .present },
-            .{ .path = "src/ios/app.zig", .needle = "on_open_urls", .want = .present },
+            .{ .path = "src/app.zig", .needle = "on_open_urls", .want = .called, .host = .macos },
+            .{ .path = "src/ios/scenes.zig", .needle = "on_open_urls", .want = .called, .host = .ios },
+            .{ .path = "src/linux/app.zig", .needle = "on_open_urls", .want = .called, .host = .linux },
+            .{ .path = "src/windows/app.zig", .needle = "on_open_urls", .want = .called, .host = .windows },
             .{ .path = "src/android/app.zig", .needle = "on_open_urls", .want = .absent },
         },
     },
     .{
-        .name = "time_driven pacing",
-        .issue = 489,
+        .name = "App.Options.on_active",
         .macos = .yes,
-        .ios = .no,
-        .linux = .no,
-        .windows = .no,
-        .android = .no,
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{
+            .{ .path = "src/app.zig", .needle = "on_active", .want = .called, .host = .macos },
+            .{ .path = "src/linux/app.zig", .needle = "on_active", .want = .called, .host = .linux },
+            .{ .path = "src/windows/app.zig", .needle = "on_active", .want = .called, .host = .windows },
+        },
+    },
+    .{
+        .name = "App.Options.on_reopen",
+        .why = "the Dock's: Linux and Windows have no Dock, and nanoui keeps no single instance there",
+        .macos = .yes,
+        .evidence = &.{
+            .{ .path = "src/app.zig", .needle = "on_reopen", .want = .called, .host = .macos },
+            .{ .path = "src/linux/app.zig", .needle = "on_reopen", .want = .not_called },
+            .{ .path = "src/windows/app.zig", .needle = "on_reopen", .want = .not_called },
+        },
+    },
+    .{
+        .name = "App.Options.on_continue_activity",
+        .why = "Handoff is Apple's",
+        .macos = .yes,
+        .evidence = &.{
+            .{ .path = "src/app.zig", .needle = "on_continue_activity", .want = .called, .host = .macos },
+            .{ .path = "src/linux/app.zig", .needle = "on_continue_activity", .want = .not_called },
+            .{ .path = "src/windows/app.zig", .needle = "on_continue_activity", .want = .not_called },
+        },
+    },
+    .{
+        .name = "time_driven pacing",
+        .macos = .yes,
+        .ios = .yes,
+        .linux = .yes,
+        .windows = .yes,
+        .android = .yes,
         .web = .yes,
         .evidence = &.{
             .{ .path = "src/ui/surface_pacing.zig", .needle = "time_driven", .want = .present },
             .{ .path = "src/web/web.zig", .needle = "time_driven", .want = .present },
-            .{ .path = "src/linux/surface.zig", .needle = "time_driven", .want = .absent },
-            .{ .path = "src/windows/surface.zig", .needle = "time_driven", .want = .absent },
-            .{ .path = "src/windows/surface_pace.zig", .needle = "time_driven", .want = .absent },
-            .{ .path = "src/ios/surface.zig", .needle = "time_driven", .want = .absent },
-            .{ .path = "src/android/surface.zig", .needle = "time_driven", .want = .absent },
+            .{ .path = "src/linux/surface.zig", .needle = "time_driven", .want = .present },
+            .{ .path = "src/windows/surface_pace.zig", .needle = "time_driven", .want = .present },
+            .{ .path = "src/ios/surface.zig", .needle = "time_driven", .want = .present },
+            .{ .path = "src/android/surface.zig", .needle = "time_driven", .want = .present },
         },
     },
     .{
         .name = "shader applies spin from time",
-        .issue = 489,
         .macos = .yes,
         .ios = .yes,
         .linux = .yes,
-        .windows = .no,
+        .windows = .yes,
         .android = .yes,
         .web = .yes,
         .evidence = &.{
             .{ .path = "src/ui/shader.metal", .needle = "xf.y * time", .want = .present },
             .{ .path = "src/ui/shader.glsl", .needle = "a_xf.y * time", .want = .present },
             .{ .path = "src/ui/shader.wgsl", .needle = "xf.y * params.time", .want = .present },
-            .{ .path = "src/ui/shader.hlsl", .needle = "xf.y * time", .want = .absent },
-            .{ .path = "src/ui/raster.zig", .needle = "xf[1]", .want = .absent },
+            .{ .path = "src/ios/surface.zig", .needle = "renderer.time", .want = .present },
+            .{ .path = "src/ui/shader.hlsl", .needle = "xf.y * time", .want = .present },
+            .{ .path = "src/ui/raster.zig", .needle = "xf[1]", .want = .present },
             .{ .path = "src/ui/shader.metal", .needle = "time / i.pulse.x", .want = .present },
             .{ .path = "src/ui/shader.glsl", .needle = "time / a_pulse.x", .want = .present },
             .{ .path = "src/ui/shader.wgsl", .needle = "params.time / i.pulse.x", .want = .present },
-            .{ .path = "src/ui/shader.hlsl", .needle = "time / a.pulse.x", .want = .absent },
-            .{ .path = "src/ui/raster.zig", .needle = "i.pulse[0]", .want = .absent },
+            .{ .path = "src/ui/shader.hlsl", .needle = "time / a.pulse.x", .want = .present },
+            .{ .path = "src/ui/raster.zig", .needle = "i.pulse[0]", .want = .present },
         },
     },
     .{
         .name = "ui.access.announce reaches the OS",
-        .why = "nanoui has no AT-SPI provider on Linux, so nothing there hears it",
+        .why = "nanoui has no AT-SPI provider on Linux, so nothing there hears it; Android's yes holds only through a host the app supplies (android/access.zig's opt-in bridge)",
         .macos = .yes,
         .ios = .yes,
         .linux = .no,
@@ -135,12 +178,11 @@ pub const features = [_]Feature{
     },
     .{
         .name = "UIA spelling annotations on text ranges",
-        .issue = 492,
-        .windows = .no,
+        .windows = .yes,
         .evidence = &.{
-            .{ .path = "src/windows/automation_text.zig", .needle = "fn trGetAttributeValue", .want = .present },
             // Beside the other ids in `TextAttributeId`.
-            .{ .path = "src/windows/automation_model.zig", .needle = "pub const annotation", .want = .absent },
+            .{ .path = "src/windows/automation_model.zig", .needle = "pub const annotation_types", .want = .present },
+            .{ .path = "src/windows/automation_attributes.zig", .needle = "annotations.types", .want = .present },
         },
     },
     .{
@@ -164,10 +206,9 @@ pub const features = [_]Feature{
     },
     .{
         .name = "Android IME selection range",
-        .issue = 494,
-        .android = .no,
+        .android = .yes,
         .evidence = &.{
-            .{ .path = "src/android/ime.zig", .needle = "getSelectionStart", .want = .absent },
+            .{ .path = "src/android/ime.zig", .needle = "getSelectionStart", .want = .present },
             .{ .path = "src/android/ime.zig", .needle = "setSelection", .want = .present },
         },
     },
@@ -216,17 +257,17 @@ pub const features = [_]Feature{
     },
     .{
         .name = "App.registerGlobalShortcut",
-        .issue = 502,
-        .why = "Linux is to do; iOS and Android give apps no system-wide shortcuts",
+        .why = "iOS and Android give apps no system-wide shortcuts",
         .macos = .yes,
         .ios = .stub,
-        .linux = .stub,
+        .linux = .yes,
         .windows = .yes,
         .android = .stub,
         .evidence = &.{
             .{ .path = "src/global_shortcuts_mac.zig", .needle = "pub fn register", .want = .present },
             .{ .path = "src/windows/global_shortcuts.zig", .needle = "pub fn register", .want = .present },
-            .{ .path = "src/linux/app.zig", .needle = "global_shortcuts_stub", .want = .present },
+            .{ .path = "src/linux/global_shortcuts.zig", .needle = "pub fn register", .want = .present },
+            .{ .path = "src/linux/app.zig", .needle = "global_shortcuts_stub", .want = .absent },
             .{ .path = "src/ios/app.zig", .needle = "global_shortcuts_stub", .want = .present },
             .{ .path = "src/android/app.zig", .needle = "global_shortcuts_stub", .want = .present },
         },
@@ -243,6 +284,59 @@ pub const features = [_]Feature{
         .evidence = &.{
             .{ .path = "src/ui/input.zig", .needle = "misspellings", .want = .present },
             .{ .path = "src/ui/text_services_mac.zig", .needle = "spellings", .want = .present },
+        },
+    },
+    .{
+        .name = "Options.ignores_mouse lets clicks through",
+        .why = "Windows is not wired yet (WS_EX_TRANSPARENT)",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .no,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "setIgnoresMouseEvents:", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gdk_surface_set_input_region", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_widget_input_shape_combine_region", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "WS_EX_TRANSPARENT", .want = .absent },
+        },
+    },
+    .{
+        .name = "Options.always_on_top keeps the window above others",
+        .why = "Wayland: only as a layer surface; xdg-shell has no such request",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "NSFloatingWindowLevel", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "WS_EX_TOPMOST", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_window_set_keep_above", .want = .present },
+            .{ .path = "src/linux/widget_model.zig", .needle = "_NET_WM_STATE_ABOVE", .want = .present },
+        },
+    },
+    .{
+        .name = "Options.all_spaces shows it on every workspace",
+        .why = "Windows has no public call for every virtual desktop; Wayland: only as a layer surface",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .no,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "options.all_spaces", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_window_stick", .want = .present },
+            .{ .path = "src/linux/x11.zig", .needle = "setAllDesktops", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "all_spaces", .want = .absent },
+        },
+    },
+    .{
+        .name = "the Edit menu's Undo and Redo show Context.offerUndo",
+        .why = "nanoui builds no menu bar there (menu_accel.zig keeps accelerators only); Ctrl+Z and Ctrl+Shift+Z reach the view either way",
+        .macos = .yes,
+        .ios = .no,
+        .linux = .no,
+        .windows = .no,
+        .android = .no,
+        .evidence = &.{
+            .{ .path = "src/menu.zig", .needle = "menuWillOpen", .want = .present },
+            .{ .path = "src/ui/textinput.zig", .needle = "undoItemFor", .want = .present },
+            .{ .path = "src/menu_accel.zig", .needle = "undoItem", .want = .absent },
         },
     },
 };
@@ -268,11 +362,50 @@ pub fn validate() !void {
     for (stub_files) |s| {
         if (s.issue == null and s.why.len == 0) return error.StubUnexplained;
     }
-    for (features) |f| {
-        if (hasGap(f) and f.issue == null and f.why.len == 0) return error.FeatureGapNeedsIssue;
+    for (features) |f| try validateFeature(f);
+}
+
+/// A row of `App.Options` hooks: its `yes` cells need a call, not a field.
+pub fn isHook(f: Feature) bool {
+    return std.mem.startsWith(u8, f.name, "App.Options.on_");
+}
+
+pub fn validateFeature(f: Feature) !void {
+    if (hasGap(f) and f.issue == null and f.why.len == 0) return error.FeatureGapNeedsIssue;
+    if (!isHook(f)) return;
+    // A declaration proves nothing about a hook.
+    for (f.evidence) |ev| if (ev.want == .present) return error.HookEvidenceMustBeACall;
+    for ([_]Host{ .macos, .ios, .linux, .windows, .android, .web }) |host| {
+        if (kindOf(f, host) != .yes) continue;
+        const called = for (f.evidence) |ev| {
+            if (ev.want == .called and ev.host == host) break true;
+        } else false;
+        if (!called) return error.HookYesNeedsCallSite;
     }
 }
 
 test "matrix gaps are explained" {
     try validate();
+}
+
+test "a hook declared and never called cannot be yes" {
+    const declared: Feature = .{
+        .name = "App.Options.on_example",
+        .linux = .yes,
+        .evidence = &.{.{ .path = "src/linux/app.zig", .needle = "on_example", .want = .present }},
+    };
+    try std.testing.expectError(error.HookEvidenceMustBeACall, validateFeature(declared));
+    const elsewhere: Feature = .{
+        .name = "App.Options.on_example",
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{.{ .path = "src/windows/app.zig", .needle = "on_example", .want = .called, .host = .windows }},
+    };
+    try std.testing.expectError(error.HookYesNeedsCallSite, validateFeature(elsewhere));
+    const called: Feature = .{
+        .name = "App.Options.on_example",
+        .linux = .yes,
+        .evidence = &.{.{ .path = "src/linux/app.zig", .needle = "on_example", .want = .called, .host = .linux }},
+    };
+    try validateFeature(called);
 }
