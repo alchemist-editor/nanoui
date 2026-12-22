@@ -123,13 +123,6 @@ pub fn snapshot(app: anytype, path: []const u8) !void {
     return error.NoNativeWindow;
 }
 
-/// The view as it is now, to `path`: what `snapshot` writes while hot reloading.
-fn rewrite(t: *ui.Tester, path: []const u8, generation: usize) !void {
-    t.settle(2);
-    try t.screenshot(path);
-    std.debug.print("nanoui: wrote {s} (hot reload {d})\n", .{ path, generation });
-}
-
 test "page evaluation can opt into a visible window, with explicit hidden flags taking priority" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -153,4 +146,11 @@ test "page evaluation can opt into a visible window, with explicit hidden flags 
     const last_visible = try Flags.parseArgs(a, &.{ "--nanoui-eval=first()", "--nanoui-eval-visible=second()" });
     try std.testing.expect(!last_visible.hidden);
     try std.testing.expectEqualStrings("second()", last_visible.eval.?);
+}
+
+/// The view as it is now, to `path`: what `snapshot` writes while hot reloading.
+fn rewrite(t: *ui.Tester, path: []const u8, generation: usize) !void {
+    t.settle(2);
+    try t.screenshot(path);
+    std.debug.print("nanoui: wrote {s} (hot reload {d})\n", .{ path, generation });
 }

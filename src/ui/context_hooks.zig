@@ -477,6 +477,7 @@ pub fn begin(c: *Context) void {
     c.traffic_lights = null;
     c.title_bar_insets = .{};
     c.focused_text = null;
+    @import("undo_offer.zig").beginFrame(c);
     c.focused_multiline = false;
     c.focused_password = false;
     c.wants_wheel = false;
@@ -505,6 +506,7 @@ pub fn rebuild(c: *Context) void {
 
 pub fn finish(c: *Context) void {
     c.building = false;
+    @import("undo_offer.zig").finishFrame(c);
     @import("access_document.zig").seal(c);
     if (c.focus != 0 and std.mem.indexOfScalar(u64, c.focusable_ids.items, c.focus) == null) c.focus = 0;
     c.focus_is_text = c.focus != 0 and c.focused_text != null;
@@ -533,13 +535,13 @@ pub noinline fn animationFrame(c: *Context) void {
     c.animating = true;
 }
 
-/// This frame only slid a clip (a sidebar seam). The next display-link tick
-/// may translate the last scene by `dx` instead of rebuilding.
+/// Was meant to let the next frame slide a clip (a sidebar seam) over the
+/// last scene, but nothing ever read what it recorded: the next frame is
+/// built again, as after `animationFrame`. Kept for apps that call it.
 pub fn clipShift(c: *Context, slot: f32, dx: f32) void {
-    c.retain.clip_shift = true;
-    c.retain.clip_slot = slot;
-    c.retain.clip_dx = dx;
-    c.animating = true;
+    _ = slot;
+    _ = dx;
+    animationFrame(c);
 }
 
 /// From any thread (a decoder's, a worker's): a frame is wanted, drawn at the

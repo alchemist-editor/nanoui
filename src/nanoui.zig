@@ -14,8 +14,8 @@ pub const host_contract = @import("host_contract.zig");
 
 // Zig 0.17.0 and 0.17.1's std can't build for iOS as they ship (`tools/ios/zig-lib.sh`).
 comptime {
-    if (builtin.os.tag == .ios and std.process.can_replace) @compileError(
-        \\Zig 0.17.0 and 0.17.1's std can't build programs for iOS (std.process.can_replace).
+    if ((builtin.os.tag == .ios or builtin.os.tag == .tvos) and std.process.can_replace) @compileError(
+        \\Zig 0.17.0 and 0.17.1's std can't build programs for iOS or tvOS (std.process.can_replace).
         \\Build with the fixed copy tools/ios/zig-lib.sh makes:
         \\  zig build $(sh tools/ios/zig-lib.sh) -Dtarget=aarch64-ios-simulator
     );
@@ -52,7 +52,8 @@ const plat = switch (builtin.os.tag) {
         pub const desktop = @import("linux/desktop.zig");
         pub const fdwatch = @import("linux/fdwatch.zig");
     },
-    .ios => struct {
+    // tvOS is UIKit too: the iOS backend, with the remote's focus (`ios/tv_remote.zig`).
+    .ios, .tvos => struct {
         pub const app = @import("ios/app.zig");
         pub const window = @import("ios/window.zig");
         pub const menu = @import("menu_accel.zig");
@@ -70,7 +71,7 @@ const plat = switch (builtin.os.tag) {
         pub const desktop = @import("windows/desktop.zig");
         pub const fdwatch = @import("windows/fdwatch.zig");
     },
-    else => @compileError("nanoui runs on macOS, iOS, Android, Linux and Windows"),
+    else => @compileError("nanoui runs on macOS, iOS, tvOS, Android, Linux and Windows"),
 };
 
 /// Android's entry and panic handler, for an app's library's root
@@ -79,7 +80,7 @@ pub const web = if (builtin.os.tag == .wasi) @import("web/web.zig") else struct 
 pub const android = if (is_android) @import("android/main.zig") else struct {};
 
 /// The Objective-C runtime (macOS and iOS).
-pub const objc = if (mac or builtin.os.tag == .ios) @import("objc.zig") else struct {};
+pub const objc = if (mac or builtin.os.tag == .ios or builtin.os.tag == .tvos) @import("objc.zig") else struct {};
 pub const ui = @import("ui/ui.zig");
 /// HTTP requests answered on the main thread (http.zig).
 pub const http = @import("http.zig");
@@ -110,7 +111,7 @@ comptime {
     if (builtin.os.tag != .wasi) {
         const host: host_contract.Host = switch (builtin.os.tag) {
             .macos => .macos,
-            .ios => .ios,
+            .ios, .tvos => .ios,
             .windows => .windows,
             .linux => if (is_android) .android else .linux,
             else => unreachable,
@@ -241,6 +242,12 @@ test {
     _ = @import("ios/key_repeat.zig");
     _ = @import("basics/kv_file.zig");
     _ = @import("http.zig");
+    // `shell.openUrlResult`'s answer, handed over once.
+    _ = @import("open_url.zig");
+    _ = @import("mobile_activity.zig");
+    // Linux's and Windows' launch URLs (hostile ones too) and app activity.
+    _ = @import("app_hooks.zig");
+    _ = @import("document_read_model.zig");
     // Hot reloading's parts that need no program to reload.
     _ = @import("hot/object.zig");
     _ = @import("hot/fixup.zig");
@@ -248,10 +255,6 @@ test {
     _ = @import("hot/mem.zig");
     _ = @import("hot/atoms.zig");
     _ = hot;
-    // `shell.openUrlResult`'s answer, handed over once.
-    _ = @import("open_url.zig");
-    _ = @import("mobile_activity.zig");
-    _ = @import("document_read_model.zig");
     _ = haptics;
     _ = location;
     _ = map;
@@ -264,12 +267,17 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/automation_model.zig");
     // The Linux tray's menu tree and its pixels, platform-free too.
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
+    // Linux global shortcuts: the session's path, X11 keysyms, portal triggers.
+    _ = @import("linux/global_shortcuts_model.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
     // An HDR output's display info, worked out on any host.
     if (builtin.os.tag != .ios) _ = @import("windows/hdr_output.zig");
     // Linux renderer selection policy, platform-free model & tests.
     _ = @import("linux/renderer.zig");
+    // Linux widget-style windows (above, every workspace, click-through):
+    // what each toolkit and session is asked, platform-free.
+    _ = @import("linux/widget_model.zig");
     _ = @import("android/bars_model.zig");
     _ = @import("android/haptics_model.zig");
     _ = @import("android/ui_jobs.zig");
@@ -287,7 +295,7 @@ test {
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
-    if (builtin.os.tag == .ios) {
+    if (builtin.os.tag == .ios or builtin.os.tag == .tvos) {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig"), @import("ios/access.zig") }) |m| std.testing.refAllDecls(m);
         _ = @import("ios/access.zig");
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("ios/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
@@ -344,6 +352,7 @@ test {
             // File drops: path/URL conversion and one HDROP as one event.
             _ = @import("windows/drop_files.zig");
             _ = @import("windows/tests_drop_files.zig");
+            _ = @import("windows/tests_clipboard.zig");
             // The input method: its own tests, and the file itself for the
             // decode/mapping units.
             _ = @import("windows/ime.zig");
@@ -357,13 +366,29 @@ test {
             _ = @import("windows/automation.zig");
             _ = @import("windows/tests_automation.zig");
             _ = @import("windows/tests_automation_caret.zig");
+            _ = @import("windows/tests_automation_spelling.zig");
+            _ = @import("windows/tests_automation_runs.zig");
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
+        // `on_open_urls` from the launch, `on_active` from the windows' focus.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_app_hooks.zig");
+        // Above, every desktop, click-through: read back from the X server.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_window.zig");
         _ = @import("windows/caption_pixels.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");
+        _ = @import("windows/clipboard_image.zig");
+        _ = @import("ui/clipboard.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_clipboard.zig");
         // A tray on a private session bus, when the suite has one.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
+        // X11 grabs: collisions, once per press, release on teardown (Xvfb in CI).
+        if (builtin.os.tag == .linux) _ = @import("linux/global_shortcuts.zig");
+        // Wayland GlobalShortcuts portal: a D-Bus fixture answers CreateSession
+        // and BindShortcuts and emits Activated; GNOME's portal is introspected.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_global_shortcuts_portal.zig");
         // A page in WebKitGTK, end to end, where one is installed.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
         if (builtin.os.tag == .linux) _ = @import("page_file_drag.zig");
@@ -396,6 +421,7 @@ test {
     _ = @import("apple_window_timer.zig");
     _ = @import("tests_mac_keys.zig");
     _ = @import("tests_mac_layout.zig");
+    _ = @import("tests_mac_spin.zig");
     _ = @import("tests_mac_a11y.zig");
     // AppKit's launch finished before `App.run`, by a dialog, once.
     _ = @import("tests_app_launch.zig");

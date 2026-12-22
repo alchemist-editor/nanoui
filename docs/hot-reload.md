@@ -149,6 +149,25 @@ object written once, or if the app misbehaves.
 Applying a relocation is idempotent either way: what it adds to is read
 from the object's bytes, never from memory already patched.
 
+## Which compiler
+
+The loader takes any arm64 Mach-O object of the program's own code, and the
+program may be built and linked as usual. What decides how fast a save shows
+is the compiler that writes the object:
+
+- **A compiler whose own arm64 backend builds the app**, with
+  `-fincremental --watch`: the object is rewritten in place, in well under a
+  second. Stock Zig 0.17.0's arm64 backend does not build nanoui yet (on the
+  counter example it grew past 13 GB and was stopped), so today this means a
+  fork that carries a working one, such as
+  [zorg](https://github.com/alchemist-editor/zorg), with `-Dllvm=false` and
+  `-Dnew-linker=false` on the app's build.
+- **Stock Zig 0.17.0, with LLVM** (its default on the Mac): every save
+  compiles the whole object again, so a reload waits for a full LLVM build
+  of the app's code (seconds for the examples, minutes for a large app).
+  Such an object reloads only while there is room near the program (see
+  above): enough for a small app's session of edits, then a restart.
+
 ## What needs a restart
 
 - **A changed type that live values have.** A field added to the app's

@@ -28,11 +28,17 @@ pub const tween = motion_legacy.tween;
 pub const jump = motion_legacy.jump;
 pub const Interaction = ctx_mod.Interaction;
 pub const FrameStats = ctx_mod.FrameStats;
+pub const WorkCounts = ctx_mod.WorkCounts;
 pub const frame_log = @import("frame_log.zig");
 pub const FrameLog = frame_log.FrameLog;
 pub const Surface = if (@import("builtin").os.tag == .macos) @import("surface.zig").Surface else void;
 pub const KeysReleased = if (@import("builtin").os.tag == .macos) @import("surface.zig").KeysReleased else void;
 pub const Shortcut = ctx_mod.Shortcut;
+/// The Edit menu's Undo and Redo for a view's own steps (`Context.offerUndo`).
+pub const UndoOffer = @import("undo_offer.zig").UndoOffer;
+pub const UndoStep = @import("undo_offer.zig").UndoStep;
+pub const UndoItem = @import("undo_offer.zig").UndoItem;
+pub const undoShortcut = @import("undo_offer.zig").undoShortcut;
 /// A text field's editing keys: the system's, Emacs's or Vim's.
 pub const Keymap = @import("keymap.zig").Keymap;
 /// The system's editing commands (Option-Delete, Command-Left…), as `TextOp`s.
@@ -274,6 +280,8 @@ pub const tooltipWith = @import("tooltip.zig").tooltipWith;
 pub const list = @import("list.zig").list;
 pub const ListOptions = @import("list.zig").Options;
 pub const ListRows = @import("list.zig").Rows;
+/// Focus moved by arrows between boxes (a TV remote's, a gamepad's): `focus_move.move`.
+pub const focus_move = @import("focus_move.zig");
 pub const Tester = @import("tester.zig").Tester;
 pub const TesterOptions = @import("tester.zig").Options;
 pub const TesterShared = @import("tester.zig").Shared;
@@ -317,6 +325,12 @@ pub const MouseButton = @import("input.zig").Button;
 pub const ScrollPhase = @import("input.zig").ScrollPhase;
 /// A pen's pressure, tilt and buttons (`Input.pen`, `pen.zig`).
 pub const Pen = @import("pen.zig").Pen;
+/// A pen's samples between frames, its predicted points and an Apple
+/// Pencil's gestures (`Input.pen_samples`, `pen_samples.zig`).
+pub const PenSample = @import("pen_samples.zig").Sample;
+pub const PenGesture = @import("pen_samples.zig").Gesture;
+pub const PenAction = @import("pen_samples.zig").Action;
+pub const penDraws = @import("pen_samples.zig").draws;
 /// Offscreen pixels a CPU window reuses (`canvas.zig`).
 pub const PixelCanvas = @import("canvas.zig").Canvas;
 /// CPU raster (Linux/Windows). `raster.shapes.shadow_samples` is 8 to match Metal.
@@ -335,12 +349,12 @@ pub const View = struct {
     /// frames. Does not imply GPU completion or presentation; must not
     /// mutate the UI tree.
     after_frame: ?*const fn (ptr: *anyopaque, c: *Context) void = null,
-    /// The function `build` calls, as `init` was given it: hot reloading
-    /// finds its newest version by its name (`nanoui.hot`).
-    target: ?*const anyopaque = null,
     /// Fallback families when the active theme supplies no family. Keep these
     /// strings valid for the lifetime of the mounted view.
     font_defaults: FontDefaults = .{},
+    /// The function `build` calls, as `init` was given it: hot reloading
+    /// finds its newest version by its name (`nanoui.hot`).
+    target: ?*const anyopaque = null,
 
     pub fn withFontDefaults(self: View, defaults: FontDefaults) View {
         var view = self;
@@ -366,6 +380,7 @@ pub const View = struct {
 test {
     _ = @import("tests_shader_sync.zig");
     _ = @import("tests_ruler.zig");
+    _ = @import("focus_move.zig");
     // The one press in flight: a second button ignored, a stale press replaced.
     _ = @import("pointer_press.zig");
     _ = @import("pen.zig");
@@ -394,6 +409,7 @@ test {
     _ = @import("tests_access_range.zig");
     _ = @import("tests_access_attrs.zig");
     _ = @import("tests_access_caret.zig");
+    _ = @import("tests_access_spelling.zig");
     _ = @import("access_document.zig");
     _ = @import("text_spell.zig");
     _ = @import("tests_text_select.zig");
@@ -445,6 +461,7 @@ test {
     _ = @import("ui_gpu.zig");
     _ = @import("tests_hole.zig");
     _ = @import("tests_canvas.zig");
+    _ = @import("tests_pen.zig");
     _ = @import("triangulate.zig");
     _ = @import("tests_motion_more.zig");
     _ = @import("tests_roll.zig");
@@ -461,7 +478,9 @@ test {
         _ = @import("tests_wrap.zig");
     }
     _ = @import("raster.zig");
+    _ = @import("spin_pulse.zig");
     _ = @import("tests_raster.zig");
+    _ = @import("tests_spin_pulse.zig");
     _ = @import("tests_raster_groups.zig");
     _ = @import("raster_group.zig");
     _ = @import("glass.zig");
@@ -493,6 +512,7 @@ test {
     _ = @import("tests_image_decode.zig");
     if (!@import("text.zig").portable) _ = @import("tests_image_orientation.zig");
     _ = @import("pacing.zig");
+    _ = @import("next_frame.zig");
     _ = @import("svg.zig");
     _ = @import("tests_svg.zig");
     _ = @import("tests_truncate.zig");
@@ -517,6 +537,8 @@ test {
     _ = keys;
     _ = @import("tests_textedit.zig");
     _ = @import("tests_textedit_history.zig");
+    _ = @import("undo_offer.zig");
+    _ = @import("tests_undo_offer.zig");
     _ = @import("tests_field.zig");
     _ = @import("text_selection.zig");
     _ = @import("tests_text_selection.zig");
@@ -528,6 +550,7 @@ test {
     _ = @import("layout_wrap.zig");
     _ = @import("tests_layout.zig");
     _ = @import("tests_after_frame.zig");
+    _ = @import("tests_retain_gates.zig");
     _ = @import("tests_theme_rebuild.zig");
     if (@import("builtin").os.tag == .macos) {
         _ = @import("tests_menu.zig");
@@ -537,6 +560,7 @@ test {
 
 test {
     _ = @import("swipe.zig");
+    _ = @import("pen_samples.zig");
     _ = @import("scroll_x.zig");
     _ = @import("tests_widget_a11y.zig");
     _ = @import("tests_public_api.zig");

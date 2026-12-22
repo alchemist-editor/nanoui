@@ -25,7 +25,7 @@ pub const subpixel_bins = atlas_mod.subpixel_bins;
 
 const desktop = switch (builtin.os.tag) {
     .macos => @import("../desktop.zig"),
-    .ios => @import("../ios/desktop.zig"),
+    .ios, .tvos => @import("../ios/desktop.zig"),
     .windows => @import("../windows/desktop.zig"),
     .linux => if (builtin.abi.isAndroid()) @import("../android/desktop.zig") else @import("../linux/desktop.zig"),
     else => unreachable,
@@ -119,6 +119,7 @@ pub const TextSystem = struct {
     pub fn deinit(self: *TextSystem) void {
         self.fallback_cache.deinit(self.gpa);
         self.images.deinit();
+        @import("font_registry.zig").clearDecodedCache();
         self.fonts.deinit(self.gpa);
         self.run_fonts.deinit(self.gpa);
         self.run_faces.deinit(self.gpa);

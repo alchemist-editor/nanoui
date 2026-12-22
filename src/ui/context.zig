@@ -28,6 +28,8 @@ pub const Node = struct {
     /// scrolls itself, a finger scrolls it and holds to select.
     text_input: bool = false,
     swipe_input: bool = false,
+    /// A pen draws on it (`ui.penDraws`): a pen pressed on it never scrolls.
+    pen_input: bool = false,
     /// Holds wrapping text: may shrink below its measured width in a row.
     flexible: bool = false,
     /// Built using the preceding size; a size change needs another frame.
@@ -97,6 +99,24 @@ pub const FrameStats = struct {
     instances: usize = 0,
     /// The scene was the last frame's, shifted: nothing was built or painted.
     retained: bool = false,
+};
+
+/// What frames have done since the context began, counted rather than timed,
+/// so a test can hold the frame path to a budget without a clock's noise: a
+/// scroll the last scene could shift builds, lays out and paints nothing.
+pub const WorkCounts = struct {
+    /// Builds of the view by a frame, every pass counted.
+    builds: u64 = 0,
+    /// Layouts of the whole tree (measure and arrange).
+    layouts: u64 = 0,
+    /// Paints of the tree into instances (twice when an atlas was reset).
+    paints: u64 = 0,
+    /// Hit indexes replaced by the boxes a paint found (`commitHits`).
+    hit_rebuilds: u64 = 0,
+    /// Scenes copied for a later scroll to shift (`retain.store`).
+    scenes_stored: u64 = 0,
+    /// Frames that shifted the last scene instead of drawing a new one.
+    retained: u64 = 0,
 };
 const Anim = struct { value: f32, frame: u64 };
 /// A widget's own state (`Context.state`): a few bytes, kept while it's drawn.
@@ -222,6 +242,9 @@ pub const Context = struct {
     select_granularity: @import("textedit.zig").Granularity = .char,
     select_origin: [2]usize = .{ 0, 0 },
     undo_op: @import("textedit.zig").UndoOp = .none,
+    /// The view's own Undo and Redo: offered this frame, and in the last
+    /// finished one (`offerUndo`).
+    undo_offers: @import("undo_offer.zig").State = .{},
     paste_op: bool = false,
     building: bool = false,
     right_press: bool = false,
@@ -289,6 +312,7 @@ pub const Context = struct {
     /// Set while an animated value has not reached its target.
     animating: bool = false,
     stats: FrameStats = .{},
+    work: WorkCounts = .{},
     /// Set when the pointer is over something clickable.
     cursor_hand: bool = false,
     /// Whether what `interact` makes clickable shows the pointing hand. An
@@ -310,7 +334,8 @@ pub const Context = struct {
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     truncates: std.AutoHashMapUnmanaged(u64, text.Cut) = .empty,
     text_warmed: bool = false,
-    time_driven: enum { none, slow, fast } = .none,
+    /// Spin or pulse in this frame: it moves with the clock (`next_frame.zig`).
+    time_driven: @import("next_frame.zig").TimeDriven = .none,
     painting_group: bool = false,
     wake_trace: ?*@import("wake_trace.zig").Trace = null,
 
@@ -501,12 +526,15 @@ pub const Context = struct {
     pub const a11yPress = hooks.a11yPress;
     pub const a11yRevealText = hooks.a11yRevealText;
     pub const shortcut = hooks.shortcut;
+    /// The Edit menu's Undo and Redo for the view's own steps (`undo_offer.zig`).
+    pub const offerUndo = @import("undo_offer.zig").offerUndo;
+    pub const undoItem = @import("undo_offer.zig").undoItem;
     pub const state = hooks.state;
     pub const animate = hooks.animate;
     /// Asks for another frame as soon as the display can show it: for views
     /// that animate from `time` every frame.
     pub const animationFrame = hooks.animationFrame;
-    /// This frame only slid a clip (a sidebar seam).
+    /// Kept for apps that call it: the same as `animationFrame`.
     pub const clipShift = hooks.clipShift;
     /// From any thread: a frame is wanted at the display's next refresh.
     pub const requestFrameFromAnyThread = hooks.requestFrameFromAnyThread;
