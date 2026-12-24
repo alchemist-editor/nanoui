@@ -125,6 +125,15 @@ pub fn groupLutUv(textures: []const Texture, slot_1: u32) [4]f32 {
     return .{ @floatFromInt(slot_1), @floatFromInt(l.key & 0xffffff), 0, 0 };
 }
 
+/// Marks the textures `instances` draw as inside a group with a LUT.
+pub fn markGraded(textures: []Texture, instances: []const Instance) void {
+    for (instances) |i| {
+        if (i.kind != Kind.texture) continue;
+        const slot: usize = @intFromFloat(@max(0, i.border_width));
+        if (slot < textures.len) textures[slot].in_graded_group = true;
+    }
+}
+
 /// The LUT a group's end carries: its slot in the frame's textures, and it.
 pub fn groupLut(textures: []const Texture, end: *const Instance) ?struct { slot: usize, lut: Lut } {
     if (end.kind != Kind.layer_end or end.uv[0] < 1) return null;
@@ -237,13 +246,23 @@ pub const Texture = struct {
     /// What an RGB texture's values already are (`Encoding`). `.auto`, the
     /// default, draws it as every field above says, as before.
     encoding: Encoding = .auto,
+    /// Drawn inside a group with a LUT (set as the frame is painted). The
+    /// LUT grades display codes, the group's layer, so a `.surface_linear`
+    /// texture is drawn there as on an SDR surface, never in the plane an
+    /// extended one keeps for it, past the LUT.
+    in_graded_group: bool = false,
 
     /// Whether the colour stage must run before the frame is drawn on a
     /// surface showing `colour`: a `.surface_linear` texture is drawn as
     /// it is on an extended one.
     pub fn needsPostOn(t: Texture, colour: SurfaceColour) bool {
-        if (colour == .extended_linear and t.effectiveEncoding() == .surface_linear) return false;
+        if (colour == .extended_linear and t.inPlane()) return false;
         return t.needsPost();
+    }
+
+    /// Whether an extended surface draws the texture in its plane.
+    pub fn inPlane(t: Texture) bool {
+        return t.effectiveEncoding() == .surface_linear and !t.in_graded_group;
     }
 
     /// Whether the colour stage must run before the frame is drawn on an

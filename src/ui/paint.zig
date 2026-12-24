@@ -128,6 +128,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     const opacity = if (open_group) 1.0 else total_opacity;
     var group_rect: [4]f32 = .{ 0, 0, 0, 0 };
     const outer_group = c.painting_group;
+    const group_start = out.items.len;
     if (open_group) {
         c.painting_group = true;
         const grown: types.Rect = .{ .x = r.x - 64, .y = r.y - 64, .w = r.w + 128, .h = r.h + 128 };
@@ -142,6 +143,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     }
     defer if (open_group) {
         c.painting_group = outer_group;
+        if (st.group_lut != 0) metal.markGraded(c.textures.items, out.items[@min(group_start, out.items.len)..]);
         push(c, out, .{
             .rect = group_rect,
             .color = .{ 1, 1, 1, total_opacity },

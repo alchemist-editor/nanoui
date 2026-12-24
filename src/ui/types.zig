@@ -434,7 +434,8 @@ pub const Style = struct {
     group: bool = false,
     /// A LUT over the box and its children together, once they are drawn
     /// over each other (`ui.groupLut`'s slot, 0 for none): the box is a
-    /// group whatever its opacity.
+    /// group whatever its opacity. The group is 8-bit display colour, so on
+    /// an extended surface a `.surface_linear` texture in it is drawn at SDR.
     group_lut: u32 = 0,
 };
 

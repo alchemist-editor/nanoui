@@ -436,7 +436,7 @@ pub const Renderer = struct {
 
     /// Whether slot `slot`'s texture is drawn in the plane this frame.
     pub fn inPlane(self: *const Renderer, slot: usize) bool {
-        return self.plane_mode and slot < self.textures.len and self.textures[slot].effectiveEncoding() == .surface_linear;
+        return self.plane_mode and slot < self.textures.len and self.textures[slot].inPlane();
     }
 
     pub fn encode(self: *Renderer, texture: objc.Object, instance_buffer: ?objc.Object, instances: []const Instance, atlas: objc.Object, size: types.Size, clear: types.Color, held: *std.ArrayList(*anyopaque)) objc.Object {

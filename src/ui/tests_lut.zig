@@ -250,3 +250,45 @@ test "a changed group LUT is a changed instance, and no LUT leaves an opaque box
     t.settle(0.1);
     try testing.expectEqual(null, uvOf(t.instances.items));
 }
+
+/// The same half-float linear texture twice: in a box with a LUT, and beside it.
+const LinearScene = struct {
+    lut: gpu.Lut,
+
+    // Linear 0.25, premultiplied, opaque; the encoded value is 0.537.
+    const px: [4]f16 = .{ 0.25, 0.25, 0.25, 1 };
+
+    fn view(s: *LinearScene, c: *ui.Context) void {
+        const tex: ui.Texture = .{ .width = 1, .height = 1, .stride = 8, .format = .rgba16f, .encoding = .surface_linear, .bgra = std.mem.asBytes(&px) };
+        const size: ui.Style = .{ .width = .{ .px = w }, .height = .{ .px = h } };
+        var graded = size;
+        graded.group_lut = ui.groupLut(c, s.lut);
+        _ = c.open(graded, "graded");
+        ui.texture(c, size, tex, .{ 0, 0, 1, 1 }, 1);
+        c.end();
+        ui.texture(c, size, tex, .{ 0, 0, 1, 1 }, 1);
+    }
+};
+
+test "linear light in a graded group stays out of an extended surface's plane, so the LUT reaches it" {
+    const gpa = testing.allocator;
+    const cube = try cubeText(gpa, 9, square);
+    defer gpa.free(cube);
+    const grid = try parseCube(gpa, cube);
+    defer gpa.free(grid.data);
+    var c: ui.Context = undefined;
+    var s: LinearScene = .{ .lut = ui.lut(&c, "square.cube", grid.size, grid.data) };
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, LinearScene.view), .{ .width = w * 2, .height = h * 2, .scale = 1 });
+    defer t.deinit();
+    t.settle(0.1);
+    var in_plane: usize = 0;
+    var graded: usize = 0;
+    for (t.ctx.textures.items) |tex| {
+        if (tex.effectiveEncoding() != .surface_linear) continue;
+        if (tex.inPlane()) in_plane += 1 else graded += 1;
+        try testing.expectEqual(tex.in_graded_group, tex.needsPostOn(.extended_linear));
+    }
+    try testing.expectEqual(@as(usize, 1), in_plane);
+    try testing.expectEqual(@as(usize, 1), graded);
+}
