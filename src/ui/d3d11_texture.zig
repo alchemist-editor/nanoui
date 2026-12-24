@@ -159,14 +159,7 @@ pub const Slots = struct {
         // half floats and packed 10-bit RGB passed through as display codes
         // are sampled raw by the stage (source mode 0) into the BGRA target.
         const copy = keep_linear or (d.format == api.bgra8 and !e.needsPost());
-        if (!copy and s.post == null) {
-            if (s.post_failed) return null;
-            s.post = video.Post.init(device) catch |err| {
-                s.post_failed = true;
-                std.log.warn("nanoui: the Direct3D 11 colour stage could not be made ({t}): video frames are converted on the CPU", .{err});
-                return null;
-            };
-        }
+        if (!copy and !s.ensurePost(device)) return null;
         const en = s.entry(slot) orelse return null;
         // The planes into the colour stage's copy first: it is the slot's
         // own texture, so failing here leaves the CPU path's alone.
@@ -184,6 +177,31 @@ pub const Slots = struct {
             path.* = .gpu_post;
         }
         return en.target.srv;
+    }
+
+    /// Whether the colour stage is made, making it the first time.
+    fn ensurePost(s: *Slots, device: *Com) bool {
+        if (s.post != null) return true;
+        if (s.post_failed) return false;
+        s.post = video.Post.init(device) catch |err| {
+            s.post_failed = true;
+            std.log.warn("nanoui: the Direct3D 11 colour stage could not be made ({t}): video frames are converted on the CPU, and a group's LUT is not drawn", .{err});
+            return false;
+        };
+        return true;
+    }
+
+    /// A group's layer by the LUT its end carries, into the LUT's slot's
+    /// target (`w` × `h` at least), within `vp`: the graded layer's view.
+    /// Null, with the context's state as it was, for a group with none or
+    /// one that can't be graded; else the caller sets its state again.
+    pub fn gradeGroup(s: *Slots, device: *Com, context: *Com, textures: []const gpu.Texture, end: *const gpu.Instance, layer: *Com, w: usize, h: usize, vp: api.Viewport) ?*Com {
+        const g = gpu.groupLut(textures, end) orelse return null;
+        if (!s.ensurePost(device)) return null;
+        const e = s.entry(g.slot) orelse return null;
+        e.target.reserveAs(device, w, h, false, api.bgra8);
+        const rtv = e.target.rtv orelse return null;
+        return if (s.post.?.runGroup(device, context, g.lut, layer, rtv, vp)) e.target.srv else null;
     }
 
     fn hold(s: *Slots, tex: *Com) void {

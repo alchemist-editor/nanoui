@@ -34,6 +34,9 @@ const rgba16f: objc.NSUInteger = 115;
 
 const Region = extern struct { x: usize, y: usize, z: usize, w: usize, h: usize, d: usize };
 
+/// MTLScissorRect.
+const Scissor = extern struct { x: usize, y: usize, w: usize, h: usize };
+
 /// A LUT's 3D texture, kept by its key.
 const LutEntry = struct { key: u64, size: u16, texture: objc.Object, used: u64 };
 
@@ -147,7 +150,15 @@ pub const Textures = struct {
         if (!u_tex.needsPostOn(if (t.extended) .extended_linear else .sdr_srgb) and u_tex.effectiveEncoding() == .surface_linear) return planes[0];
         const st = color.stage(u_tex, mode, srgb);
         if (!st.run) return planes[0];
-        return t.colourStage(device, cmd, slot, planes, color.uniforms(u_tex, st.mode), u_tex);
+        return t.colourStage(device, cmd, slot, planes, color.uniforms(u_tex, st.mode), u_tex, null);
+    }
+
+    /// A group's layer (`layer`, drawn in `cmd` already) by the LUT its end
+    /// carries, within `box` (x, y, width, height in pixels): the graded
+    /// layer, or the layer as it is.
+    pub fn gradeGroup(t: *Textures, device: objc.Object, cmd: objc.Object, textures: []const gpu.Texture, end: *const gpu.Instance, layer: objc.Object, box: [4]usize) objc.Object {
+        const g = gpu.groupLut(textures, end) orelse return layer;
+        return t.colourStage(device, cmd, g.slot, .{ layer, null }, color.groupUniforms(g.lut), textures[g.slot], box) orelse layer;
     }
 
     fn wrap(t: *Textures, device: objc.Object, pb: *anyopaque, format: objc.NSUInteger, w: usize, h: usize, plane: usize, held: *std.ArrayList(*anyopaque)) ?objc.Object {
@@ -241,8 +252,9 @@ pub const Textures = struct {
     }
 
     /// `alc_post_fs` from `planes` into the slot's own BGRA texture, the
-    /// size of the first plane, as the real app's render graph runs it.
-    fn colourStage(t: *Textures, device: objc.Object, cmd: objc.Object, slot: usize, planes: [2]?objc.Object, u_in: color.Uniforms, tex: gpu.Texture) ?objc.Object {
+    /// size of the first plane, as the real app's render graph runs it;
+    /// only within `box` (x, y, width, height), when given.
+    fn colourStage(t: *Textures, device: objc.Object, cmd: objc.Object, slot: usize, planes: [2]?objc.Object, u_in: color.Uniforms, tex: gpu.Texture, box: ?[4]usize) ?objc.Object {
         const post = t.post orelse return null;
         const src0 = planes[0] orelse return null;
         const w = objc.msg(objc.NSUInteger, src0, "width", .{});
@@ -253,6 +265,8 @@ pub const Textures = struct {
         const slut = if (u.source_lut_enabled == 1) t.lutTexture(device, tex.source_lut.?) else null;
         if (lut == null) u.lut_enabled = 0;
         if (slut == null) u.source_lut_enabled = 0;
+        // A layer whose LUT couldn't be made is shown as it is.
+        if (u.source_mode == 5 and lut == null) return null;
         const desc = objc.msg(objc.Object, objc.class("MTLRenderPassDescriptor"), "renderPassDescriptor", .{});
         const ca = objc.msg(objc.Object, objc.msg(objc.Object, desc, "colorAttachments", .{}), "objectAtIndexedSubscript:", .{@as(objc.NSUInteger, 0)});
         objc.msg(void, ca, "setTexture:", .{out});
@@ -260,6 +274,7 @@ pub const Textures = struct {
         objc.msg(void, ca, "setStoreAction:", .{@as(objc.NSUInteger, 1)});
         const enc = objc.msg(objc.Object, cmd, "renderCommandEncoderWithDescriptor:", .{desc});
         objc.msg(void, enc, "setRenderPipelineState:", .{post});
+        if (box) |b| objc.msg(void, enc, "setScissorRect:", .{Scissor{ .x = b[0], .y = b[1], .w = b[2], .h = b[3] }});
         objc.msg(void, enc, "setFragmentBytes:length:atIndex:", .{ @as(*const anyopaque, &u), @as(objc.NSUInteger, @sizeOf(color.Uniforms)), @as(objc.NSUInteger, 0) });
         objc.msg(void, enc, "setFragmentTexture:atIndex:", .{ src0, @as(objc.NSUInteger, 0) });
         objc.msg(void, enc, "setFragmentTexture:atIndex:", .{ planes[1] orelse src0, @as(objc.NSUInteger, 1) });

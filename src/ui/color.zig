@@ -20,7 +20,8 @@ pub const Uniforms = extern struct {
     source_lut_size: f32 = 0,
     source_lut_enabled: u32 = 0,
     /// 0 RGB as sampled, 1 8-bit Y'CbCr, 2 10-bit Y'CbCr, 3 linear RGB,
-    /// 4 linear light for the surface on an SDR one (`surfaceLinearToSdr`).
+    /// 4 linear light for the surface on an SDR one (`surfaceLinearToSdr`),
+    /// 5 a group's layer: premultiplied, its LUT on the colour underneath.
     source_mode: u32 = 0,
     range_mode: u32 = 0,
     matrix_mode: u32 = 0,
@@ -88,6 +89,21 @@ pub fn uniforms(t: gpu.Texture, mode: u32) Uniforms {
         u.source_domain_max = .{ l.domain_max[0], l.domain_max[1], l.domain_max[2], 0 };
     };
     return u;
+}
+
+/// The uniforms that grade a group's layer by `l` (`Style.group_lut`).
+pub fn groupUniforms(l: gpu.Lut) Uniforms {
+    var u = uniforms(.{ .width = 0, .height = 0, .lut = l }, 0);
+    u.source_mode = 5;
+    return u;
+}
+
+/// A group's premultiplied texel by `l`: the colour under its alpha is
+/// graded, and the alpha kept.
+pub fn applyGroupLut(l: gpu.Lut, c: [4]f32) [4]f32 {
+    if (c[3] <= 0) return .{ 0, 0, 0, 0 };
+    const g = applyLut(l, .{ @min(c[0] / c[3], 1), @min(c[1] / c[3], 1), @min(c[2] / c[3], 1) });
+    return .{ g[0] * c[3], g[1] * c[3], g[2] * c[3], c[3] };
 }
 
 fn pow3(v: [3]f32, e: f32) [3]f32 {

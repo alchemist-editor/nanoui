@@ -436,7 +436,7 @@ pub const Renderer = struct {
 
     /// Whether slot `slot`'s texture is drawn in the plane this frame.
     pub fn inPlane(self: *const Renderer, slot: usize) bool {
-        return self.plane_mode and slot < self.textures.len and self.textures[slot].effectiveEncoding() == .surface_linear;
+        return self.plane_mode and slot < self.textures.len and self.textures[slot].inPlane();
     }
 
     pub fn encode(self: *Renderer, texture: objc.Object, instance_buffer: ?objc.Object, instances: []const Instance, atlas: objc.Object, size: types.Size, clear: types.Color, held: *std.ArrayList(*anyopaque)) objc.Object {
@@ -503,7 +503,7 @@ pub const Renderer = struct {
             const end_at = gpu.groupEnd(instances[0..last], at) orelse break;
             first = end_at + 1;
             if (end_at <= at + 1) continue;
-            const r = instances[at].rect;
+            const r = gpu.shownRect(&instances[at]);
             const fw: f32 = @floatFromInt(tex_w);
             const fh: f32 = @floatFromInt(tex_h);
             const sx0: usize = @intFromFloat(std.math.clamp(@floor(r[0] * scale), 0, fw));
@@ -511,7 +511,7 @@ pub const Renderer = struct {
             const sx1: usize = @intFromFloat(std.math.clamp(@ceil((r[0] + r[2]) * scale), 0, fw));
             const sy1: usize = @intFromFloat(std.math.clamp(@ceil((r[1] + r[3]) * scale), 0, fh));
             if (sx1 <= sx0 or sy1 <= sy0) continue;
-            const masked = instances[end_at].border_color[2] > 0 or instances[end_at].border_color[3] > 0;
+            const masked = gpu.ownsGlass(&instances[end_at]);
             if (!masked) {
                 // Any glass inside an ordinary-opacity group draws in the parent
                 // pass before the group; nested masks handle their own glass.
@@ -531,6 +531,7 @@ pub const Renderer = struct {
             }
             const ltex = self.ensureLayerTexture(tex_w, tex_h, depth);
             self.encodeRange(cmd, ltex, buffer, instances, atlas, size, at + 1, end_at, depth + 1, types.Color.transparent, !masked);
+            const shown = self.frame_textures.gradeGroup(self.device, cmd, self.textures, &instances[end_at], ltex, .{ sx0, sy0, sx1 - sx0, sy1 - sy0 });
             var comp_inst = instances[end_at];
             comp_inst.kind = Kind.layer_composite;
             const cenc = pass(cmd, texture, null);
@@ -542,7 +543,7 @@ pub const Renderer = struct {
             objc.msg(void, cenc, "setFragmentBytes:length:atIndex:", .{ @as(*const anyopaque, &comp_inst), @as(objc.NSUInteger, @sizeOf(Instance)), @as(objc.NSUInteger, 0) });
             objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ atlas, @as(objc.NSUInteger, 0) });
             objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ self.images_texture orelse atlas, @as(objc.NSUInteger, 1) });
-            objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ ltex, @as(objc.NSUInteger, 2) });
+            objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ shown, @as(objc.NSUInteger, 2) });
             objc.msg(void, cenc, "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", .{
                 @as(objc.NSUInteger, 4), @as(objc.NSUInteger, 0), @as(objc.NSUInteger, 4), @as(objc.NSUInteger, 1), @as(objc.NSUInteger, 0),
             });

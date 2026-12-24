@@ -45,7 +45,7 @@ fn encodeRange(r: anytype, encoder: api.Handle, instances: []const gpu.Instance,
         if (close >= limit) return;
         first = close + 1;
         if (close == end + 1) continue;
-        const masked = instances[close].border_color[2] > 0 or instances[close].border_color[3] > 0;
+        const masked = gpu.ownsGlass(&instances[close]);
         // Ordinary groups shade their own glass into the parent first.
         // Nested groups own their backdrops; a scroll mask shades into its layer.
         if (!masked) {

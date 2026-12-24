@@ -388,7 +388,7 @@ pub const Renderer = struct {
                 continue;
             }
             const close = gpu.groupEnd(instances[0..last], end) orelse break;
-            const masked = instances[close].border_color[2] > 0 or instances[close].border_color[3] > 0;
+            const masked = gpu.ownsGlass(&instances[close]);
             if (!masked) {
                 var at = end + 1;
                 while (at < close) : (at += 1) {
@@ -415,12 +415,31 @@ pub const Renderer = struct {
             r.group_depth -= 1;
             r.groups.items[depth] = r.frame;
             r.frame = parent;
+            r.bound_texture = r.slots.gradeGroup(r.device, g, r.textures, &instances[close], group.srv.?, r.frame_w, r.frame_h, r.pixelBox(gpu.shownRect(&instances[close]), scale));
+            if (r.bound_texture != null) {
+                // The colour stage left its own state.
+                setViewport(g, @floatFromInt(r.frame_w), @floatFromInt(r.frame_h));
+                r.setState();
+            } else r.bound_texture = group.srv;
             bindTarget(g, parent.rtv.?);
-            r.bound_texture = group.srv;
             r.drawRange(false, size, scale, close, 1, .{});
             r.bound_texture = null;
             first = close + 1;
         }
+    }
+
+    /// The frame's pixels `rect` (in points) covers, as a viewport.
+    fn pixelBox(r: *const Renderer, rect: [4]f32, scale: f32) Viewport {
+        const fw: f32 = @floatFromInt(r.frame_w);
+        const fh: f32 = @floatFromInt(r.frame_h);
+        const x = std.math.clamp(@floor(rect[0] * scale), 0, fw);
+        const y = std.math.clamp(@floor(rect[1] * scale), 0, fh);
+        return .{
+            .x = x,
+            .y = y,
+            .w = std.math.clamp(@ceil((rect[0] + rect[2]) * scale), x, fw) - x,
+            .h = std.math.clamp(@ceil((rect[1] + rect[3]) * scale), y, fh) - y,
+        };
     }
 
     /// The last frame's pixels: BGRA, premultiplied, top row first.

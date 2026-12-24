@@ -102,6 +102,11 @@ float4 alc_post_ps(float4 pos : SV_Position) : SV_Target {
     }
     // Linear light for the surface, on an SDR one: clipped and encoded, no tone map.
     if (sourceMode == 4u) color = float4(linear_to_srgb(saturate(color.rgb)), color.a);
+    // A group's layer, premultiplied: its LUT grades the colour under the alpha.
+    if (sourceMode == 5u) {
+        if (color.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+        return float4(apply_cube_lut(min(color.rgb / color.a, 1.0), domainMin.rgb, domainMax.rgb, lutSize) * color.a, color.a);
+    }
     if (sourceLutEnabled == 1u) color = float4(apply_cube_source(color.rgb, sourceDomainMin.rgb, sourceDomainMax.rgb, sourceLutSize), color.a);
     if (lutEnabled == 0u) return color;
     return float4(apply_cube_lut(color.rgb, domainMin.rgb, domainMax.rgb, lutSize), color.a);

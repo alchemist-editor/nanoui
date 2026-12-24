@@ -170,6 +170,7 @@ pub const imageTypeDecodes = widgets.imageTypeDecodes;
 pub const ImageLimits = @import("images.zig").Limits;
 pub const texture = widgets.texture;
 pub const textureAffine = widgets.textureAffine;
+pub const groupLut = widgets.groupLut;
 pub const hole = widgets.hole;
 /// A box to draw lines, triangles, polygons and circles in (draw.zig).
 pub const canvas = @import("draw.zig").canvas;
@@ -192,6 +193,9 @@ pub const DisplayInfo = @import("gpu.zig").DisplayInfo;
 /// A 3D LUT for a texture's colour stage (`ui.lut`).
 pub const Lut = @import("gpu.zig").Lut;
 pub const lut = @import("ui_gpu.zig").lut;
+/// A colour (display codes, 0 to 1) by a LUT, as the GPU samples it: the
+/// flat colour to put beside pictures graded by it.
+pub const applyLut = @import("color.zig").applyLut;
 /// A texture showing a CVPixelBuffer, its format, range, matrix and
 /// transfer read from the buffer (Apple platforms).
 pub const pixelBufferTexture = @import("pixel_buffer.zig").texture;

@@ -242,6 +242,20 @@ pub fn texture(c: *Context, style: types.Style, source: @import("gpu.zig").Textu
     _ = c.leaf(style, .{ .texture = .{ .slot = slot, .uv = uv, .opacity = opacity } }, null);
 }
 
+/// A LUT for `Style.group_lut` this frame: the box and its children are
+/// drawn over each other first, and the result takes the LUT once, before
+/// the box's opacity. What a see-through part of the box holds is graded
+/// as the colour it is and keeps its alpha; where nothing was drawn stays
+/// clear. A picture whose layers must be graded as one (a see-through
+/// video over another, then an output LUT) wants this rather than
+/// `Texture.lut` on each. Metal, Direct3D 11 and the CPU grade; OpenGL and
+/// WebGPU draw the group ungraded.
+pub fn groupLut(c: *Context, lut: @import("gpu.zig").Lut) u32 {
+    if (!lut.valid()) return 0;
+    c.textures.append(c.gpa, .{ .width = 0, .height = 0, .lut = lut }) catch return 0;
+    return @intCast(c.textures.items.len);
+}
+
 /// `texture`, its box mapped by `m`, a 2×2 matrix (row major: x' = m[0]·x
 /// + m[1]·y, y' = m[2]·x + m[3]·y) about the style's rotation anchor (its
 /// middle unless the style says), after the style's rotation: a shear, a
