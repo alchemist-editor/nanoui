@@ -40,6 +40,15 @@ pub fn hasMatrix(i: *const Instance) bool {
     return i.m[0] != 1 or i.m[1] != 0 or i.m[2] != 0 or i.m[3] != 1 or i.mt[0] != 0 or i.mt[1] != 0;
 }
 
+/// The rectangle of the frame `i` lands in: `rect`, or the box around where
+/// its transform takes it.
+pub fn shownRect(i: *const Instance) [4]f32 {
+    if (!hasMatrix(i)) return i.rect;
+    const m: types.Affine = .{ .a = i.m[0], .b = i.m[1], .c = i.m[2], .d = i.m[3], .e = i.mt[0], .f = i.mt[1] };
+    const r = m.bounds(.{ .x = i.rect[0], .y = i.rect[1], .w = i.rect[2], .h = i.rect[3] });
+    return .{ r.x, r.y, r.w, r.h };
+}
+
 /// The clip rectangle's corners rounded by `radius`: those in `corners`
 /// (1 top left, 2 top right, 4 bottom right, 8 bottom left), packed in one
 /// float as the shader reads it. Negative radius keeps circular corners,

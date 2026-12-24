@@ -356,3 +356,35 @@ test "a graded group keeps the opacity groups in it whole, and grades its glass"
         for (0..3) |k| try testing.expectApproxEqAbs(want, @as(f32, @floatFromInt(px.bytes[at + k])) / 255, 0.015);
     }
 }
+
+/// A graded box moved by a transform, farther than the group's own margin.
+const MovedScene = struct {
+    lut: gpu.Lut,
+    const away = 150;
+
+    fn view(s: *MovedScene, c: *ui.Context) void {
+        _ = c.open(.{ .absolute = true, .transform = .{ .e = away } }, "moved");
+        defer c.end();
+        _ = c.open(.{ .width = .{ .px = w }, .height = .{ .px = h }, .background = .hex(0x808080), .group_lut = ui.groupLut(c, s.lut) }, "graded");
+        c.end();
+    }
+};
+
+test "a graded group is graded where a transform takes it" {
+    const gpa = testing.allocator;
+    const cube = try cubeText(gpa, 33, square);
+    defer gpa.free(cube);
+    const grid = try parseCube(gpa, cube);
+    defer gpa.free(grid.data);
+    var c: ui.Context = undefined;
+    var s: MovedScene = .{ .lut = ui.lut(&c, "square.cube", grid.size, grid.data) };
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, MovedScene.view), .{ .width = MovedScene.away + w, .height = h, .scale = 1 });
+    defer t.deinit();
+    t.settle(0.1);
+    const px = try t.render(gpa);
+    defer px.deinit(gpa);
+    const at = ((h / 2) * px.width + MovedScene.away + w / 2) * 4;
+    const code: f32 = 128.0 / 255.0;
+    for (0..3) |k| try testing.expectApproxEqAbs(code * code, @as(f32, @floatFromInt(px.bytes[at + k])) / 255, 0.01);
+}

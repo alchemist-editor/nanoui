@@ -415,7 +415,7 @@ pub const Renderer = struct {
             r.group_depth -= 1;
             r.groups.items[depth] = r.frame;
             r.frame = parent;
-            r.bound_texture = r.slots.gradeGroup(r.device, g, r.textures, &instances[close], group.srv.?, r.frame_w, r.frame_h, r.pixelBox(instances[close].rect, scale));
+            r.bound_texture = r.slots.gradeGroup(r.device, g, r.textures, &instances[close], group.srv.?, r.frame_w, r.frame_h, r.pixelBox(gpu.shownRect(&instances[close]), scale));
             if (r.bound_texture != null) {
                 // The colour stage left its own state.
                 setViewport(g, @floatFromInt(r.frame_w), @floatFromInt(r.frame_h));
