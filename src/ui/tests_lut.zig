@@ -142,3 +142,111 @@ test "a LUT's domain maps what it covers onto its grid" {
     try testing.expectApproxEqAbs(@as(f32, 1), out[2], 0.001);
     try testing.expect(!(gpu.Lut{ .key = 0, .size = 70, .data = &data }).valid());
 }
+
+fn square(v: [3]f32) [3]f32 {
+    return .{ v[0] * v[0], v[1] * v[1], v[2] * v[2] };
+}
+
+/// A box of two flat colours, the second half see-through over the first
+/// (which covers the left half only), under one LUT; `backed` puts black
+/// behind them.
+const GroupScene = struct {
+    lut: gpu.Lut,
+    backed: bool,
+    opacity: f32 = 1,
+
+    const under: [4]u8 = .{ 60, 120, 200, 255 };
+    const over: [4]u8 = .{ 220, 40, 100, 255 };
+
+    fn view(s: *GroupScene, c: *ui.Context) void {
+        _ = c.open(.{ .width = .fill, .height = .fill, .background = .white }, null);
+        defer c.end();
+        _ = c.open(.{
+            .width = .{ .px = w },
+            .height = .{ .px = h },
+            .clip = true,
+            .background = if (s.backed) .black else null,
+            .opacity = s.opacity,
+            .group = true,
+            .group_lut = ui.groupLut(c, s.lut),
+        }, "graded");
+        defer c.end();
+        const base: ui.Style = .{ .absolute = true, .height = .{ .px = h } };
+        var left = base;
+        left.width = .{ .px = w / 2 };
+        ui.texture(c, left, .{ .width = 1, .height = 1, .bgra = &under }, .{ 0, 0, 1, 1 }, 1);
+        var top = base;
+        top.width = .{ .px = w };
+        top.height = .{ .px = h / 2 };
+        ui.texture(c, top, .{ .width = 1, .height = 1, .bgra = &over }, .{ 0, 0, 1, 1 }, 0.5);
+    }
+
+    /// The pixel each quarter should show: the layers mixed, then the LUT.
+    fn expected(s: GroupScene, x: usize, y: usize) [3]f32 {
+        var c: [4]f32 = if (s.backed) .{ 0, 0, 0, 1 } else .{ 0, 0, 0, 0 };
+        if (x < w / 2) c = .{ 200.0 / 255.0, 120.0 / 255.0, 60.0 / 255.0, 1 };
+        if (y < h / 2) {
+            const o = [4]f32{ 100.0 / 255.0, 40.0 / 255.0, 220.0 / 255.0, 1 };
+            for (&c, o) |*v, k| v.* = v.* * 0.5 + k * 0.5;
+        }
+        const g = color.applyGroupLut(s.lut, c);
+        var out: [3]f32 = undefined;
+        for (&out, 0..) |*v, k| v.* = (g[k] + 1 - c[3]) * s.opacity + 1 - s.opacity;
+        return out;
+    }
+};
+
+test "a group's LUT grades its layers once, after they are drawn over each other" {
+    const gpa = testing.allocator;
+    const cube = try cubeText(gpa, 33, square);
+    defer gpa.free(cube);
+    const grid = try parseCube(gpa, cube);
+    defer gpa.free(grid.data);
+    const scenes = [_]struct { backed: bool, opacity: f32 }{
+        .{ .backed = true, .opacity = 1 },
+        .{ .backed = false, .opacity = 1 },
+        .{ .backed = true, .opacity = 0.4 },
+    };
+    for (scenes) |scene| {
+        var c: ui.Context = undefined;
+        var s: GroupScene = .{ .lut = ui.lut(&c, "square.cube", grid.size, grid.data), .backed = scene.backed, .opacity = scene.opacity };
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&s, GroupScene.view), .{ .width = w, .height = h, .scale = 1 });
+        defer t.deinit();
+        t.settle(0.1);
+        const shown = try t.render(gpa);
+        defer shown.deinit(gpa);
+        const cpu: gpu.Pixels = .{ .bytes = try gpa.alloc(u8, shown.bytes.len), .width = shown.width, .height = shown.height };
+        defer cpu.deinit(gpa);
+        var pictures = t.text.images.pictures();
+        pictures.textures = t.ctx.textures.items;
+        raster.draw(cpu, t.instances.items, .{ .pixels = &.{}, .size = 0 }, pictures, t.scale, t.theme.background);
+        for ([_]gpu.Pixels{ shown, cpu }) |out| for ([_]usize{ 5, w - 6 }) |x| for ([_]usize{ 5, h - 6 }) |y| {
+            const got = out.bytes[(y * out.width + x) * 4 ..][0..4];
+            const want = s.expected(x, y);
+            for (0..3) |k| try testing.expectApproxEqAbs(want[k] * 255, @as(f32, @floatFromInt(got[2 - k])), 2.5);
+        };
+    }
+}
+
+test "a changed group LUT is a changed instance, and no LUT leaves an opaque box ungrouped" {
+    const data: [2 * 2 * 2 * 4]f16 = @splat(0);
+    var s: GroupScene = .{ .lut = .{ .key = 7, .size = 2, .data = &data }, .backed = true };
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, GroupScene.view), .{ .width = w, .height = h, .scale = 1 });
+    defer t.deinit();
+    const uvOf = struct {
+        fn f(items: []const gpu.Instance) ?[4]f32 {
+            for (items) |i| if (i.kind == gpu.Kind.layer_end) return i.uv;
+            return null;
+        }
+    }.f;
+    t.settle(0.1);
+    try testing.expectEqual([4]f32{ 1, 7, 0, 0 }, uvOf(t.instances.items).?);
+    s.lut.key = 8;
+    t.settle(0.1);
+    try testing.expectEqual([4]f32{ 1, 8, 0, 0 }, uvOf(t.instances.items).?);
+    s.lut.size = 0;
+    t.settle(0.1);
+    try testing.expectEqual(null, uvOf(t.instances.items));
+}

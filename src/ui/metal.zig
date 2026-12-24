@@ -531,6 +531,7 @@ pub const Renderer = struct {
             }
             const ltex = self.ensureLayerTexture(tex_w, tex_h, depth);
             self.encodeRange(cmd, ltex, buffer, instances, atlas, size, at + 1, end_at, depth + 1, types.Color.transparent, !masked);
+            const shown = self.frame_textures.gradeGroup(self.device, cmd, self.textures, &instances[end_at], ltex, .{ sx0, sy0, sx1 - sx0, sy1 - sy0 });
             var comp_inst = instances[end_at];
             comp_inst.kind = Kind.layer_composite;
             const cenc = pass(cmd, texture, null);
@@ -542,7 +543,7 @@ pub const Renderer = struct {
             objc.msg(void, cenc, "setFragmentBytes:length:atIndex:", .{ @as(*const anyopaque, &comp_inst), @as(objc.NSUInteger, @sizeOf(Instance)), @as(objc.NSUInteger, 0) });
             objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ atlas, @as(objc.NSUInteger, 0) });
             objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ self.images_texture orelse atlas, @as(objc.NSUInteger, 1) });
-            objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ ltex, @as(objc.NSUInteger, 2) });
+            objc.msg(void, cenc, "setFragmentTexture:atIndex:", .{ shown, @as(objc.NSUInteger, 2) });
             objc.msg(void, cenc, "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", .{
                 @as(objc.NSUInteger, 4), @as(objc.NSUInteger, 0), @as(objc.NSUInteger, 4), @as(objc.NSUInteger, 1), @as(objc.NSUInteger, 0),
             });

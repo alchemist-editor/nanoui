@@ -170,6 +170,7 @@ pub const imageTypeDecodes = widgets.imageTypeDecodes;
 pub const ImageLimits = @import("images.zig").Limits;
 pub const texture = widgets.texture;
 pub const textureAffine = widgets.textureAffine;
+pub const groupLut = widgets.groupLut;
 pub const hole = widgets.hole;
 /// A box to draw lines, triangles, polygons and circles in (draw.zig).
 pub const canvas = @import("draw.zig").canvas;

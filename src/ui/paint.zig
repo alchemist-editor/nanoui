@@ -124,9 +124,10 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     const total_opacity = opacity_in * st.opacity;
     if (total_opacity <= 0.001) return;
     if ((painted.w <= 0 or painted.h <= 0) and !n.paint_escape and !selectable and c.selection.cover == null and r.w >= n.measured.w - 0.01 and r.h >= n.measured.h - 0.01) return;
-    const open_group = st.group and total_opacity < 0.999 and !c.painting_group;
+    const open_group = st.group_lut != 0 or (st.group and total_opacity < 0.999 and !c.painting_group);
     const opacity = if (open_group) 1.0 else total_opacity;
     var group_rect: [4]f32 = .{ 0, 0, 0, 0 };
+    const outer_group = c.painting_group;
     if (open_group) {
         c.painting_group = true;
         const grown: types.Rect = .{ .x = r.x - 64, .y = r.y - 64, .w = r.w + 128, .h = r.h + 128 };
@@ -140,10 +141,11 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         });
     }
     defer if (open_group) {
-        c.painting_group = false;
+        c.painting_group = outer_group;
         push(c, out, .{
             .rect = group_rect,
             .color = .{ 1, 1, 1, total_opacity },
+            .uv = metal.groupLutUv(c.textures.items, st.group_lut),
             .kind = metal.Kind.layer_end,
             .clip = metal.clip4(clip),
         });

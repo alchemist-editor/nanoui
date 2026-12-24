@@ -8,6 +8,7 @@ const std = @import("std");
 const raster = @import("raster.zig");
 const types = @import("types.zig");
 const gpu = @import("gpu.zig");
+const color = @import("color.zig");
 const scroll_fade = @import("scroll_fade.zig");
 
 /// A group's instances drawn into a layer of their own, then composited over
@@ -52,7 +53,20 @@ pub fn draw(
     } else {
         drawLayer(tmp, span, mask, pictures, scale, area, depth);
     }
+    if (gpu.groupLut(pictures.textures, end_inst)) |g| grade(tmp, g.lut, b);
     composite(out, tmp, end_inst, scale, b);
+}
+
+/// The layer `tmp`'s pixels `b` by the group's LUT, in place.
+fn grade(tmp: gpu.Pixels, lut: gpu.Lut, b: [4]usize) void {
+    for (b[1]..b[3]) |y| for (b[0]..b[2]) |x| {
+        const p = tmp.bytes[(y * tmp.width + x) * 4 ..][0..4];
+        if (p[3] == 0) continue;
+        var c: [4]f32 = undefined;
+        for ([4]usize{ 2, 1, 0, 3 }, 0..) |from, k| c[k] = @as(f32, @floatFromInt(p[from])) / 255;
+        const o = color.applyGroupLut(lut, c);
+        p.* = .{ color.unorm8(o[2]), color.unorm8(o[1]), color.unorm8(o[0]), p[3] };
+    };
 }
 
 /// The glass in an unmasked group's own instances (not in groups within

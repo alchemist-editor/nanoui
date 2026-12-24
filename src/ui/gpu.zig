@@ -116,6 +116,24 @@ pub fn groupEnd(instances: []const Instance, begin: usize) ?usize {
     return null;
 }
 
+/// A group end's `uv` for the LUT in slot `slot_1` - 1 (`Style.group_lut`):
+/// the slot, one up, and some of the LUT's key, so a changed LUT is a
+/// changed instance to a renderer that redraws only what changed.
+pub fn groupLutUv(textures: []const Texture, slot_1: u32) [4]f32 {
+    if (slot_1 == 0 or slot_1 > textures.len) return .{ 0, 0, 0, 0 };
+    const l = textures[slot_1 - 1].lut orelse return .{ 0, 0, 0, 0 };
+    return .{ @floatFromInt(slot_1), @floatFromInt(l.key & 0xffffff), 0, 0 };
+}
+
+/// The LUT a group's end carries: its slot in the frame's textures, and it.
+pub fn groupLut(textures: []const Texture, end: *const Instance) ?struct { slot: usize, lut: Lut } {
+    if (end.kind != Kind.layer_end or end.uv[0] < 1) return null;
+    const slot = @as(usize, @intFromFloat(end.uv[0])) - 1;
+    if (slot >= textures.len) return null;
+    const l = textures[slot].lut orelse return null;
+    return if (l.valid()) .{ .slot = slot, .lut = l } else null;
+}
+
 test "scroll fade groups match nested ends without changing the instance ABI" {
     const begin: Instance = .{ .rect = .{ 0, 0, 10, 10 }, .color = .{ 1, 1, 1, 1 }, .kind = Kind.layer_begin };
     var end = begin;

@@ -258,13 +258,25 @@ pub const Post = struct {
     /// `t` (its effective format) from `src`'s views into `rtv`, `w` × `h`.
     pub fn run(p: *Post, device: *Com, ctx: *Com, t: gpu.Texture, src: *const Source, rtv: *Com, w: u32, h: u32) void {
         const u = color.uniforms(t, color.stage(t, color.sourceMode(t.format), false).mode);
+        p.pass(device, ctx, u, t, src.views, rtv, .{ .w = @floatFromInt(w), .h = @floatFromInt(h) });
+    }
+
+    /// A group's layer (`layer`'s view) by `lut` into `rtv`, within `vp`.
+    /// False, with nothing drawn, when the LUT's texture can't be made.
+    pub fn runGroup(p: *Post, device: *Com, ctx: *Com, lut: gpu.Lut, layer: *Com, rtv: *Com, vp: api.Viewport) bool {
+        if (p.lutView(device, lut) == null) return false;
+        p.pass(device, ctx, color.groupUniforms(lut), .{ .width = 0, .height = 0, .lut = lut }, .{ layer, null }, rtv, vp);
+        return true;
+    }
+
+    fn pass(p: *Post, device: *Com, ctx: *Com, u: color.Uniforms, t: gpu.Texture, src: [2]?*Com, rtv: *Com, viewport: api.Viewport) void {
         var mapped: api.Mapped = undefined;
         if (ctx.slot(*const fn (*Com, *Com, u32, u32, u32, *api.Mapped) callconv(.winapi) HRESULT, api.Map)(ctx, p.cb, 0, api.map_write_discard, 0, &mapped) < 0) return;
         @memcpy(mapped.data[0..@sizeOf(color.Uniforms)], std.mem.asBytes(&u));
         ctx.slot(*const fn (*Com, *Com, u32) callconv(.winapi) void, api.Unmap)(ctx, p.cb, 0);
         const lut = if (u.lut_enabled == 1) p.lutView(device, t.lut.?) else null;
         const src_lut = if (u.source_lut_enabled == 1) p.lutView(device, t.source_lut.?) else null;
-        var vp = [1]api.Viewport{.{ .w = @floatFromInt(w), .h = @floatFromInt(h) }};
+        var vp = [1]api.Viewport{viewport};
         ctx.slot(*const fn (*Com, u32, [*]const api.Viewport) callconv(.winapi) void, api.RSSetViewports)(ctx, 1, &vp);
         var rt = [1]?*Com{rtv};
         ctx.slot(*const fn (*Com, u32, [*]const ?*Com, ?*anyopaque) callconv(.winapi) void, api.OMSetRenderTargets)(ctx, 1, &rt, null);
@@ -276,7 +288,7 @@ pub const Post = struct {
         ctx.slot(*const fn (*Com, ?*Com, ?*const anyopaque, u32) callconv(.winapi) void, api.PSSetShader)(ctx, p.ps, null, 0);
         var cbs = [1]?*Com{p.cb};
         ctx.slot(*const fn (*Com, u32, u32, [*]const ?*Com) callconv(.winapi) void, api.PSSetConstantBuffers)(ctx, 0, 1, &cbs);
-        var views = [4]?*Com{ src.views[0], src.views[1], lut, src_lut };
+        var views = [4]?*Com{ src[0], src[1], lut, src_lut };
         ctx.slot(*const fn (*Com, u32, u32, [*]const ?*Com) callconv(.winapi) void, api.PSSetShaderResources)(ctx, 0, 4, &views);
         var samplers = [3]?*Com{ p.point, p.linear, p.linear };
         ctx.slot(*const fn (*Com, u32, u32, [*]const ?*Com) callconv(.winapi) void, api.PSSetSamplers)(ctx, 0, 3, &samplers);

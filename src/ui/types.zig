@@ -432,6 +432,10 @@ pub const Style = struct {
     pulse: ?Pulse = null,
     motion_blur: bool = false,
     group: bool = false,
+    /// A LUT over the box and its children together, once they are drawn
+    /// over each other (`ui.groupLut`'s slot, 0 for none): the box is a
+    /// group whatever its opacity.
+    group_lut: u32 = 0,
 };
 
 /// A spring as SwiftUI writes one (`motion.zig`).
