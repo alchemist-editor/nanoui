@@ -357,34 +357,57 @@ test "a graded group keeps the opacity groups in it whole, and grades its glass"
     }
 }
 
-/// A graded box moved by a transform, farther than the group's own margin.
+/// A graded box moved farther than its group's own margin: by a transform
+/// around it, by its own, by its own scale, and by a turn around it.
 const MovedScene = struct {
     lut: gpu.Lut,
+    how: How,
+    const How = enum { around, own, scale, turned };
     const away = 150;
 
     fn view(s: *MovedScene, c: *ui.Context) void {
-        _ = c.open(.{ .absolute = true, .transform = .{ .e = away } }, "moved");
+        const moved: ui.Affine = .{ .e = away };
+        _ = c.open(.{
+            .absolute = true,
+            .width = .{ .px = w },
+            .height = .{ .px = h },
+            .transform = if (s.how == .around) moved else null,
+            // Half a turn about a point beside the box.
+            .rotation = if (s.how == .turned) std.math.pi else 0,
+            .rotation_anchor = .{ .x = @as(f32, away + w) / 2 / w, .y = 0.5 },
+        }, "moved");
         defer c.end();
-        _ = c.open(.{ .width = .{ .px = w }, .height = .{ .px = h }, .background = .hex(0x808080), .group_lut = ui.groupLut(c, s.lut) }, "graded");
+        _ = c.open(.{
+            .width = .{ .px = w },
+            .height = .{ .px = h },
+            .background = .hex(0x808080),
+            .group_lut = ui.groupLut(c, s.lut),
+            .transform = if (s.how == .own) moved else null,
+            .scale = if (s.how == .scale) 2 * @as(f32, away + w) / w else 1,
+            .scale_anchor = .{ .x = 0, .y = 0 },
+        }, "graded");
         c.end();
     }
 };
 
-test "a graded group is graded where a transform takes it" {
+test "a graded group is graded wherever it is moved to" {
     const gpa = testing.allocator;
     const cube = try cubeText(gpa, 33, square);
     defer gpa.free(cube);
     const grid = try parseCube(gpa, cube);
     defer gpa.free(grid.data);
-    var c: ui.Context = undefined;
-    var s: MovedScene = .{ .lut = ui.lut(&c, "square.cube", grid.size, grid.data) };
-    var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, MovedScene.view), .{ .width = MovedScene.away + w, .height = h, .scale = 1 });
-    defer t.deinit();
-    t.settle(0.1);
-    const px = try t.render(gpa);
-    defer px.deinit(gpa);
-    const at = ((h / 2) * px.width + MovedScene.away + w / 2) * 4;
-    const code: f32 = 128.0 / 255.0;
-    for (0..3) |k| try testing.expectApproxEqAbs(code * code, @as(f32, @floatFromInt(px.bytes[at + k])) / 255, 0.01);
+    for (std.enums.values(MovedScene.How)) |how| {
+        errdefer std.debug.print("moved: {t}\n", .{how});
+        var c: ui.Context = undefined;
+        var s: MovedScene = .{ .lut = ui.lut(&c, "square.cube", grid.size, grid.data), .how = how };
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&s, MovedScene.view), .{ .width = MovedScene.away + w, .height = h, .scale = 1 });
+        defer t.deinit();
+        t.settle(0.1);
+        const px = try t.render(gpa);
+        defer px.deinit(gpa);
+        const at = ((h / 2) * px.width + MovedScene.away + w / 2) * 4;
+        const code: f32 = 128.0 / 255.0;
+        for (0..3) |k| try testing.expectApproxEqAbs(code * code, @as(f32, @floatFromInt(px.bytes[at + k])) / 255, 0.01);
+    }
 }

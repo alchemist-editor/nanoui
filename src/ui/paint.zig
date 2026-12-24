@@ -127,19 +127,21 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     const open_group = st.group_lut != 0 or (st.group and total_opacity < 0.999 and !c.painting_group);
     const opacity = if (open_group) 1.0 else total_opacity;
     var group_rect: [4]f32 = .{ 0, 0, 0, 0 };
+    const group_clip = if (st.transform != null) clip_in else clip;
     const outer_group = c.painting_group;
     const group_start = out.items.len;
     if (open_group) {
         // The layers a LUT grades are the box's own: a group in it is one too.
         c.painting_group = st.group_lut == 0;
         const grown: types.Rect = .{ .x = r.x - 64, .y = r.y - 64, .w = r.w + 128, .h = r.h + 128 };
-        const gr = grown.intersect(clip);
+        // One that moves itself may show anywhere its clip lets it.
+        const gr = if (xform.movesItself(st, spin)) group_clip else grown.intersect(clip);
         group_rect = .{ gr.x, gr.y, gr.w, gr.h };
         push(c, out, .{
             .rect = group_rect,
             .color = .{ 1, 1, 1, 1 },
             .kind = metal.Kind.layer_begin,
-            .clip = metal.clip4(clip),
+            .clip = metal.clip4(group_clip),
         });
     }
     defer if (open_group) {
@@ -150,7 +152,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
             .color = .{ 1, 1, 1, total_opacity },
             .uv = metal.groupLutUv(c.textures.items, st.group_lut),
             .kind = metal.Kind.layer_end,
-            .clip = metal.clip4(clip),
+            .clip = metal.clip4(group_clip),
         });
     };
     const clip4 = metal.clip4(clip);
@@ -295,7 +297,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     if (st.turn != 0) {
         const t4: [4]f32 = .{ st.turn, @max(st.perspective, 0), r.x + r.w * st.rotation_anchor.x, r.y + r.h * st.rotation_anchor.y };
         for (out.items[start..]) |*inst| {
-            if (inst.kind == metal.Kind.layer_begin or inst.kind == metal.Kind.layer_end) continue;
+            if (xform.coverClip(inst)) continue;
             if (std.mem.eql(f32, &inst.turn, &.{ 0, 0, 0, 0 })) inst.turn = t4;
         }
     }
@@ -304,7 +306,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         const py = r.y + r.h * st.rotation_anchor.y;
         const p4: [4]f32 = if (pulse) |p| .{ p.period, p.scale_amp, p.alpha_low, 0 } else .{ 0, 0, 1, 0 };
         for (out.items[start..]) |*inst| {
-            if (inst.kind == metal.Kind.layer_begin or inst.kind == metal.Kind.layer_end) continue;
+            if (xform.coverClip(inst)) continue;
             if (inst.xf[0] == 0 and inst.xf[1] == 0 and inst.xf[2] == 0 and inst.xf[3] == 0 and inst.pulse[0] == 0 and inst.pulse[1] == 0) {
                 inst.xf = .{ st.rotation, spin, px, py };
                 inst.pulse = p4;

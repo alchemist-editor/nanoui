@@ -15,6 +15,23 @@ pub fn clipBefore(m: Affine, clip: types.Rect) ?types.Rect {
     return inv.bounds(clip);
 }
 
+/// Whether a box draws somewhere else than its layout put it. Its group's
+/// markers are outside what it moves, so they cover all of its clip.
+pub fn movesItself(st: *const types.Style, spin: f32) bool {
+    return st.transform != null or st.scale != 1 or st.layout_motion != 0 or
+        st.rotation != 0 or spin != 0 or st.turn != 0 or st.pulse != null;
+}
+
+/// Widens a group's marker inside a turning box to its whole clip, for the
+/// marker is not turned with the rest. False for any other instance.
+pub fn coverClip(i: *gpu.Instance) bool {
+    if (i.kind != gpu.Kind.layer_begin and i.kind != gpu.Kind.layer_end) return false;
+    i.rect = .{ i.clip[0], i.clip[1], i.clip[2] - i.clip[0], i.clip[3] - i.clip[1] };
+    i.m = .{ 1, 0, 0, 1 };
+    i.mt = .{ 0, 0, 0, 0 };
+    return true;
+}
+
 /// Moves what a transformed box and its subtree made: its instances, within
 /// `outer`, the clip the box was given, and where the pointer finds them.
 pub fn apply(items: []gpu.Instance, hits: []ctx_mod.Hit, m: Affine, outer: types.Rect) void {
