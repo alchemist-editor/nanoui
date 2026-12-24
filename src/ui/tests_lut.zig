@@ -292,3 +292,67 @@ test "linear light in a graded group stays out of an extended surface's plane, s
     try testing.expectEqual(@as(usize, 1), in_plane);
     try testing.expectEqual(@as(usize, 1), graded);
 }
+
+/// Two overlapping squares in a half-opaque group, and a pane of glass, in a
+/// box with a LUT.
+const NestedScene = struct {
+    lut: gpu.Lut,
+    glass: bool,
+
+    fn view(s: *NestedScene, c: *ui.Context) void {
+        const fill: ui.Style = .{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = h } };
+        var graded = fill;
+        graded.background = .black;
+        graded.group_lut = ui.groupLut(c, s.lut);
+        _ = c.open(graded, "graded");
+        defer c.end();
+        if (s.glass) {
+            var pane = fill;
+            pane.glass = .{ .style = .regular };
+            _ = c.open(pane, "pane");
+            return c.end();
+        }
+        var half = fill;
+        half.group = true;
+        half.opacity = 0.5;
+        _ = c.open(half, "half");
+        defer c.end();
+        var square_style = fill;
+        square_style.background = .white;
+        for ([_][]const u8{ "one", "two" }) |key| {
+            _ = c.open(square_style, key);
+            c.end();
+        }
+    }
+};
+
+test "a graded group keeps the opacity groups in it whole, and grades its glass" {
+    const gpa = testing.allocator;
+    const cube = try cubeText(gpa, 33, square);
+    defer gpa.free(cube);
+    const grid = try parseCube(gpa, cube);
+    defer gpa.free(grid.data);
+    const blank = try cubeText(gpa, 2, struct {
+        fn black(_: [3]f32) [3]f32 {
+            return .{ 0, 0, 0 };
+        }
+    }.black);
+    defer gpa.free(blank);
+    const none = try parseCube(gpa, blank);
+    defer gpa.free(none.data);
+    for ([_]bool{ false, true }) |glass| {
+        var c: ui.Context = undefined;
+        // All black: any pixel the LUT misses shows.
+        var s: NestedScene = .{ .lut = if (glass) ui.lut(&c, "none.cube", none.size, none.data) else ui.lut(&c, "square.cube", grid.size, grid.data), .glass = glass };
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&s, NestedScene.view), .{ .width = w, .height = h, .scale = 1 });
+        defer t.deinit();
+        t.settle(0.1);
+        const px = try t.render(gpa);
+        defer px.deinit(gpa);
+        const at = ((h / 2) * px.width + w / 2) * 4;
+        // Half white over black is 0.5 however many squares overlap: 0.25.
+        const want: f32 = if (glass) 0 else 0.25;
+        for (0..3) |k| try testing.expectApproxEqAbs(want, @as(f32, @floatFromInt(px.bytes[at + k])) / 255, 0.015);
+    }
+}

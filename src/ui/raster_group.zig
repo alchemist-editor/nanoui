@@ -27,7 +27,7 @@ pub fn draw(
     std.debug.assert(region[0] <= region[2]);
     std.debug.assert(region[2] <= out.width);
     std.debug.assert(region[3] <= out.height);
-    const masked = end_inst.border_color[2] > 0 or end_inst.border_color[3] > 0;
+    const masked = gpu.ownsGlass(end_inst);
     if (!masked) drawGlassBehind(out, span, mask, pictures, scale, region);
     const all = raster.bounds(out, begin_inst, scale) orelse return;
     // Only the group's pixels inside the region are composited: without

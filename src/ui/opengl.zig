@@ -190,7 +190,7 @@ pub const Renderer = struct {
                 continue;
             }
             const close = gpu.groupEnd(instances[0..last], end) orelse break;
-            const masked = instances[close].border_color[2] > 0 or instances[close].border_color[3] > 0;
+            const masked = gpu.ownsGlass(&instances[close]);
             if (!masked) {
                 var at = end + 1;
                 while (at < close) : (at += 1) {

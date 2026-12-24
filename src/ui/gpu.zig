@@ -134,6 +134,13 @@ pub fn markGraded(textures: []Texture, instances: []const Instance) void {
     }
 }
 
+/// Whether a group draws its own glass into its layer, over what the group
+/// has drawn so far: one with a mask, or with a LUT, which grades all it
+/// shows. Any other leaves its glass to the frame behind it.
+pub fn ownsGlass(end: *const Instance) bool {
+    return end.border_color[2] > 0 or end.border_color[3] > 0 or end.uv[0] >= 1;
+}
+
 /// The LUT a group's end carries: its slot in the frame's textures, and it.
 pub fn groupLut(textures: []const Texture, end: *const Instance) ?struct { slot: usize, lut: Lut } {
     if (end.kind != Kind.layer_end or end.uv[0] < 1) return null;

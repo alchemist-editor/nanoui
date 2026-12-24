@@ -511,7 +511,7 @@ pub const Renderer = struct {
             const sx1: usize = @intFromFloat(std.math.clamp(@ceil((r[0] + r[2]) * scale), 0, fw));
             const sy1: usize = @intFromFloat(std.math.clamp(@ceil((r[1] + r[3]) * scale), 0, fh));
             if (sx1 <= sx0 or sy1 <= sy0) continue;
-            const masked = instances[end_at].border_color[2] > 0 or instances[end_at].border_color[3] > 0;
+            const masked = gpu.ownsGlass(&instances[end_at]);
             if (!masked) {
                 // Any glass inside an ordinary-opacity group draws in the parent
                 // pass before the group; nested masks handle their own glass.

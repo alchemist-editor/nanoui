@@ -130,7 +130,8 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     const outer_group = c.painting_group;
     const group_start = out.items.len;
     if (open_group) {
-        c.painting_group = true;
+        // The layers a LUT grades are the box's own: a group in it is one too.
+        c.painting_group = st.group_lut == 0;
         const grown: types.Rect = .{ .x = r.x - 64, .y = r.y - 64, .w = r.w + 128, .h = r.h + 128 };
         const gr = grown.intersect(clip);
         group_rect = .{ gr.x, gr.y, gr.w, gr.h };
