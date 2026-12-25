@@ -148,3 +148,18 @@ test "encodeInto refuses a target it can't draw and a ring the app never let go"
     defer gpa.free(got);
     try testing.expectEqualSlices(u8, shown.bytes, got);
 }
+
+test "a command buffer the GPU did not finish is an error, not a black frame" {
+    if (text.portable) return error.SkipZigTest;
+    const completed = @import("metal_offscreen.zig").completed;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const device: objc.Object = @ptrCast(ui.metalDevice().?);
+    const queue = objc.msg(objc.Object, device, "newCommandQueue", .{});
+    defer objc.release(queue);
+    const cmd = objc.msg(objc.Object, queue, "commandBuffer", .{});
+    try testing.expectError(error.GpuFrameFailed, completed(cmd));
+    objc.msg(void, cmd, "commit", .{});
+    objc.msg(void, cmd, "waitUntilCompleted", .{});
+    try completed(cmd);
+}

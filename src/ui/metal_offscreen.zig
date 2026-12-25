@@ -54,8 +54,33 @@ pub fn drawTimed(self: *Renderer, target: objc.Object, instances: []const Instan
     return .{ .encode_ms = (t1 - t0) * 1000, .gpu_ms = gpu_s * 1000 };
 }
 
+/// Whether the GPU ran `cmd` to its end. Metal can stop a command buffer
+/// (a hang, another process's fault, no memory), and a target it never
+/// finished reads back as black, as if that had been drawn. Call it once
+/// `cmd` has been waited for.
+pub fn completed(cmd: objc.Object) error{GpuFrameFailed}!void {
+    // MTLCommandBufferStatusCompleted; 5, the only other after a wait, is Error.
+    if (objc.msg(objc.NSUInteger, cmd, "status", .{}) != 4) return error.GpuFrameFailed;
+}
+
+/// `completed`, its failure logged with Metal's reason.
+fn checkFrame(cmd: objc.Object) error{GpuFrameFailed}!void {
+    completed(cmd) catch |e| {
+        const status = objc.msg(objc.NSUInteger, cmd, "status", .{});
+        if (objc.msg(?objc.Object, cmd, "error", .{})) |err| {
+            std.log.err("nanoui: the GPU did not finish an offscreen frame (status {d}, code {d}): {s}", .{
+                status,
+                objc.msg(objc.NSInteger, err, "code", .{}),
+                objc.fromNSString(objc.msg(objc.Object, err, "localizedDescription", .{})),
+            });
+        } else std.log.err("nanoui: the GPU did not finish an offscreen frame (status {d}), and Metal gave no reason", .{status});
+        return e;
+    };
+}
+
 /// Draws into a new offscreen texture and returns its BGRA pixels,
 /// premultiplied, `width * 4` bytes per row: frames without a window.
+/// `error.GpuFrameFailed`, its reason logged, when the GPU stopped the frame.
 pub fn drawOffscreen(self: *Renderer, gpa: std.mem.Allocator, instances: []const Instance, atlas: objc.Object, size: types.Size, scale: f32, clear: types.Color) !Pixels {
     const pool = objc.Pool.push();
     defer pool.pop();
@@ -79,6 +104,7 @@ pub fn drawOffscreen(self: *Renderer, gpa: std.mem.Allocator, instances: []const
     objc.msg(void, cmd, "commit", .{});
     objc.msg(void, cmd, "waitUntilCompleted", .{});
     self.frame_textures.release(&held);
+    try checkFrame(cmd);
     const bytes = try gpa.alloc(u8, w * h * 4);
     const Region = extern struct { x: usize, y: usize, z: usize, w: usize, h: usize, d: usize };
     objc.msg(void, texture, "getBytes:bytesPerRow:fromRegion:mipmapLevel:", .{
@@ -131,7 +157,8 @@ pub const LinearPixels = struct {
 /// `.extended_linear`: the UI decoded and scaled by `sdr_white_scale`, the
 /// `.surface_linear` textures in its plane) into a new RGBA16Float texture
 /// and reads it back as floats: HDR tests without a window. Whatever the
-/// renderer's own surface shows, `drawOffscreen` stays an SDR frame.
+/// renderer's own surface shows, `drawOffscreen` stays an SDR frame. Fails
+/// as `drawOffscreen` does when the GPU stopped the frame.
 pub fn drawOffscreenLinear(self: *Renderer, gpa: std.mem.Allocator, instances: []const Instance, atlas: objc.Object, size: types.Size, scale: f32, clear: types.Color) !LinearPixels {
     const pool = objc.Pool.push();
     defer pool.pop();
@@ -156,6 +183,7 @@ pub fn drawOffscreenLinear(self: *Renderer, gpa: std.mem.Allocator, instances: [
     objc.msg(void, cmd, "commit", .{});
     objc.msg(void, cmd, "waitUntilCompleted", .{});
     self.frame_textures.release(&held);
+    try checkFrame(cmd);
     const halves = try gpa.alloc(f16, w * h * 4);
     defer gpa.free(halves);
     const Region = extern struct { x: usize, y: usize, z: usize, w: usize, h: usize, d: usize };
