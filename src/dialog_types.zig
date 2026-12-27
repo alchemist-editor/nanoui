@@ -61,8 +61,22 @@ pub const MessageOptions = struct {
 
 pub const MessageResult = struct {
     /// The index of the button pressed.
+    /// `unanswered` when the message closed without one.
     button: usize,
     checked: bool = false,
+
+    /// Names none of a message's buttons.
+    pub const unanswered: usize = std.math.maxInt(usize);
+
+    /// What a message that closed with no button pressed answers: its
+    /// "Cancel", else its only button, else `unanswered`. Never the first
+    /// of several, which may be the one that deletes.
+    pub fn closed(buttons: []const []const u8) MessageResult {
+        for (buttons, 0..) |label, i| {
+            if (std.ascii.eqlIgnoreCase(label, "Cancel")) return .{ .button = i };
+        }
+        return .{ .button = if (buttons.len <= 1) 0 else unanswered };
+    }
 };
 
 pub const OpenResult = union(enum) {
@@ -271,4 +285,13 @@ test "compound-extension filter matching and GTK case-insensitive patterns" {
     try std.testing.expectEqual(@as(?[:0]const u8, null), gtkCaseInsensitivePattern(&gbuf, ""));
     var tiny: [6]u8 = undefined;
     try std.testing.expectEqual(@as(?[:0]const u8, null), gtkCaseInsensitivePattern(&tiny, "tsv.gz"));
+}
+
+test "a message closed with no button pressed answers Cancel, never the first of several" {
+    const t = std.testing;
+    try t.expectEqual(@as(usize, 1), MessageResult.closed(&.{ "Delete", "Cancel" }).button);
+    try t.expectEqual(@as(usize, 0), MessageResult.closed(&.{ "Cancel", "Delete" }).button);
+    try t.expectEqual(MessageResult.unanswered, MessageResult.closed(&.{ "Delete", "Keep" }).button);
+    try t.expectEqual(@as(usize, 0), MessageResult.closed(&.{"OK"}).button);
+    try t.expectEqual(@as(usize, 0), MessageResult.closed(&.{}).button);
 }

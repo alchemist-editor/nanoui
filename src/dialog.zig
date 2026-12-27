@@ -88,7 +88,8 @@ fn configure(panel: objc.Object, title: []const u8, button: []const u8, text: []
     }
 }
 
-/// Shows a message box and waits for a button.
+/// Shows a message box and waits for a button. One that ends another way
+/// (`abortModal`, `stopModal`) answers as `MessageResult.closed` does.
 pub fn message(opts: MessageOptions) MessageResult {
     const pool = objc.Pool.push();
     defer pool.pop();
@@ -96,7 +97,7 @@ pub fn message(opts: MessageOptions) MessageResult {
     const alert = sheet.makeMessageAlert(opts);
     defer objc.release(alert);
     const response = objc.msg(objc.NSInteger, alert, "runModal", .{});
-    return sheet.messageAnswer(alert, response, opts.buttons.len, opts.checkbox.len > 0) orelse .{ .button = 0 };
+    return sheet.messageAnswer(alert, response, opts.buttons.len, opts.checkbox.len > 0) orelse .closed(opts.buttons);
 }
 
 /// Shows a modal prompt (optionally secure via `NSSecureTextField`) and
