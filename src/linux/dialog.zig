@@ -234,7 +234,7 @@ fn dialogActive(_: *gtk.Widget, _: *anyopaque, _: ?*anyopaque) callconv(.c) void
 }
 
 pub fn message(opts: MessageOptions) MessageResult {
-    if (!gtk.ready()) return .{ .button = 0 };
+    if (!gtk.ready()) return .closed(opts.buttons);
     const g = &gtk.api;
     var tb: [1024]u8 = undefined;
     // Info 0, warning 1, error 3; no buttons of its own (0): ours follow.
@@ -266,7 +266,7 @@ pub fn message(opts: MessageOptions) MessageResult {
         g.gtk_window_present(dlg);
         break :blk a.wait();
     } else gtk.v3.gtk_dialog_run(dlg);
-    return .{ .button = if (r >= 0) @intCast(r) else labels.len - 1 };
+    return if (r >= 0) .{ .button = @intCast(r) } else .closed(opts.buttons);
 }
 
 test "GTK file chooser filters accept compound extensions when display is ready" {
