@@ -500,6 +500,7 @@ test {
     _ = @import("tt/tests.zig");
     _ = @import("tt/tests_collection.zig");
     _ = @import("tt/tests_decode.zig");
+    _ = @import("tt/tests_width.zig");
     _ = @import("tt/brotli.zig");
     _ = @import("font_registry.zig");
     _ = @import("tests_text_family.zig");
@@ -549,6 +550,7 @@ test {
     _ = @import("tests_input.zig");
     _ = @import("tests_key_up.zig");
     _ = @import("tests_backtab.zig");
+    _ = @import("tests_shortcut_digit.zig");
     _ = @import("tests_toggle_focus.zig");
     _ = @import("retain.zig");
     _ = @import("layout_wrap.zig");
